@@ -7,11 +7,15 @@ from pathlib import Path
 from PyQt6.QtCore import QByteArray, QSize, Qt
 from PyQt6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMenu,
-                             QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+                             QMessageBox, QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, events
+from ..chat import BudgetExceeded, ChatService, ChatTarget
 from ..config import Settings
 from ..events import Event, EventBus
+from ..providers.base import ProviderError
+from ..providers.pricing import format_cost
+from ..providers.registry import ProviderRegistry
 from ..store import Store
 from . import theme as T
 from .bridge import QtBridge
@@ -19,6 +23,7 @@ from .views.audit import AuditView
 from .views.chat import ChatView
 from .views.file_preview import FilePreviewView
 from .views.placeholder import PlaceholderView
+from .views.providers import ProvidersView
 from .views.settings import SettingsView
 from .widgets.command_palette import CommandPalette
 from .widgets.common import button, icon, label
@@ -49,19 +54,19 @@ PLACEHOLDERS = {
     "plugins": ("Plugins", "Paquetes declarativos de agentes, skills y servidores MCP.",
                 "Un plugin es solo un paquete de archivos (`plugin.yaml`, `agents/`, `skills/`, "
                 "`mcp.json`). **Nunca** se importa código Python de un plugin.", "Fase 6"),
-    "providers": ("APIs", "Proveedores de modelos, claves, precios y presupuesto.",
-                  "Las claves se guardarán solo en el llavero del sistema (KWallet) y se mostrarán "
-                  "enmascaradas. Cada proveedor tendrá región (**CN** marcada en ámbar), botón "
-                  "*Probar conexión* y lista de modelos.", "Fase 1"),
 }
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, store: Store, settings: Settings, bus: EventBus):
+    def __init__(self, store: Store, settings: Settings, bus: EventBus,
+                 registry: ProviderRegistry, chat: ChatService):
         super().__init__()
         self.store = store
         self.settings = settings
         self.bus = bus
+        self.registry = registry
+        self.chat_service = chat
+        self.agent_status = "idle"
         self.bridge = QtBridge(bus, self)
         self.bridge.event.connect(self._on_event)
         self.current_view = "chat"
@@ -121,8 +126,14 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.views: dict[str, QWidget] = {}
-        self.chat = ChatView()
+        self.chat = ChatView(registry)
+        assert self.chat.target is not None
+        self.chat.target.load(settings.get("chat.provider", "mock"), settings.get("chat.model", ""))
+        self.chat.target.changed.connect(self._target_changed)
         self._add_view("chat", self.chat)
+        self.providers_view = ProvidersView(registry, store)
+        self.providers_view.providers_changed.connect(self._providers_changed)
+        self._add_view("providers", self.providers_view)
         for key, (title, sub, text, phase) in PLACEHOLDERS.items():
             self._add_view(key, PlaceholderView(title, sub, text, phase))
         self.audit_view = AuditView(store)
@@ -148,6 +159,7 @@ class MainWindow(QMainWindow):
         self._restore_state()
         self.refresh_projects()
         self.refresh_cost()
+        self.refresh_team()
         self.input.focus()
 
     # ----------------------------------------------------------------- vistas
@@ -251,18 +263,55 @@ class MainWindow(QMainWindow):
         self.chat.show_welcome()
         self.go("chat")
 
+    def _target_changed(self, provider: str, model: str) -> None:
+        self.settings.set("chat.provider", provider)
+        self.settings.set("chat.model", model)
+        self.refresh_team()
+
+    def _providers_changed(self) -> None:
+        assert self.chat.target is not None
+        self.chat.target.load(self.chat.target.current_provider() or
+                              self.settings.get("chat.provider", "mock"),
+                              self.chat.target.current_model())
+        self.refresh_team()
+
+    def _sensitivity(self) -> str:
+        pid = self.settings.get("last_project_id")
+        row = self.store.get_project(pid) if pid is not None else None
+        return row["sensitivity"] if row is not None else "normal"
+
+    def current_target(self) -> ChatTarget:
+        assert self.chat.target is not None
+        return ChatTarget(self.chat.target.current_provider(), self.chat.target.current_model(),
+                          max_tokens=int(self.settings.get("chat.max_tokens", 8192)))
+
     def on_send(self, text: str) -> None:
         self.go("chat")
         if text.startswith("/"):
             self.run_slash(text)
             return
         conv = self._ensure_conversation()
-        self.store.add_message(conv, "user", text)
+        target = self.current_target()
         self.chat.add_message("user", "Tú", text)
         self.bus.emit(events.USER_MESSAGE, text=text, conversation_id=conv)
-        self.chat.add_message("system", "VectorIA",
-                              "Mensaje guardado. Aún no hay proveedores configurados: el chat con "
-                              "agentes llega en la **Fase 1**.")
+        self._dispatch(conv, text, target)
+
+    def _dispatch(self, conv: int, text: str, target: ChatTarget) -> None:
+        try:
+            self.chat_service.send(conv, text, target, self._sensitivity())
+        except BudgetExceeded as e:
+            answer = QMessageBox.question(
+                self, "Presupuesto agotado",
+                f"{e.detail}.\n\n¿Quieres superar el presupuesto de hoy para este proveedor?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer == QMessageBox.StandardButton.Yes:
+                self.chat_service.approve_budget_override(target.provider_id)
+                self._dispatch(conv, text, target)
+            else:
+                self.chat.add_message("error", "Presupuesto", e.user_message())
+        except ProviderError as e:
+            self.chat.add_message("error", "No enviado", e.user_message())
 
     def run_slash(self, text: str) -> None:
         cmd = text.split()[0].lower()
@@ -271,7 +320,18 @@ class MainWindow(QMainWindow):
         elif cmd == "/detener":
             self.stop_all()
         elif cmd == "/coste":
-            self.chat.add_message("system", "Coste", f"Gasto de hoy: **${self.store.cost_today():.4f}**")
+            rows = self.store.query(
+                "SELECT provider, model, SUM(input_tokens) AS i, SUM(output_tokens) AS o, "
+                "SUM(cost_usd) AS c, COUNT(*) AS n FROM usage WHERE created_at >= ? "
+                "GROUP BY provider, model ORDER BY c DESC", (self._midnight(),))
+            lines = [f"Gasto de hoy: **${self.store.cost_today():.4f}**", ""]
+            lines += [f"- `{r['provider']}/{r['model']}`: {r['n']} llamadas, "
+                      f"{r['i']}→{r['o']} tokens, {format_cost(r['c'])}" for r in rows]
+            self.chat.add_message("system", "Coste", "\n".join(lines))
+        elif cmd == "/equipo":
+            t = self.current_target()
+            self.chat.add_message("system", "Equipo", f"**Asistente** · `{t.provider_id}/{t.model}` "
+                                  f"· {self.agent_status}. El resto del equipo llega en la Fase 2.")
         elif cmd in SLASH_COMMANDS:
             self.chat.add_message("system", "VectorIA", f"`{cmd}` estará disponible en una fase posterior.")
         else:
@@ -284,10 +344,51 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- eventos
     def _on_event(self, ev: Event) -> None:
-        if ev.type == events.COST_UPDATED:
+        p = ev.payload
+        if ev.type == events.AGENT_TOKEN:
+            self.chat.append_token(p["request_id"], "Asistente", p.get("text", ""), T.ACCENT)
+        elif ev.type == events.AGENT_STATUS:
+            self.agent_status = p.get("status", "idle")
+            if self.agent_status == "thinking":
+                if p.get("detail") == "razonando":
+                    self.chat.set_thinking(p["request_id"], "Asistente", T.ACCENT)
+                else:
+                    self.chat.start_stream(p["request_id"], "Asistente", T.ACCENT)
+            self.refresh_team()
+        elif ev.type == events.AGENT_MESSAGE:
+            kind = p.get("kind")
+            if kind == "notice":
+                self.chat.add_message("system", "Filtro de secretos", p.get("text", ""))
+                return
+            usage = p.get("usage") or {}
+            footer = f"{p.get('provider', '')}/{p.get('model', '')}"
+            if usage:
+                footer += (f" · {usage.get('input_tokens', 0)}→{usage.get('output_tokens', 0)} "
+                           f"tokens · {format_cost(p.get('cost_usd'))}")
+            if kind == "cancelled":
+                footer += " · ⏹ cancelado"
+            self.chat.finish_stream(p["request_id"], "Asistente", p.get("text", ""), footer,
+                                    T.ACCENT, error=p.get("error") if kind == "error" else None)
+        elif ev.type == events.COST_UPDATED:
             self.refresh_cost()
+            self.refresh_team()
+        elif ev.type == events.BUDGET_WARNING:
+            self.chat.add_message("system", "Presupuesto", "⚠ " + p.get("text", ""))
+            self.notify("Presupuesto", p.get("text", ""))
         elif ev.type == events.STOP_ALL:
             self.chat.add_message("system", "VectorIA", "⏹ Se ha pedido detener a todos los agentes.")
+
+    def refresh_team(self) -> None:
+        t = self.current_target()
+        self.right.set_team([{"name": "Asistente", "model": f"{t.provider_id}/{t.model}",
+                              "status": self.agent_status,
+                              "cost": self.store.cost_today(agent_id="asistente")}])
+
+    @staticmethod
+    def _midnight() -> float:
+        import time
+        lt = time.localtime()
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
 
     def refresh_cost(self) -> None:
         self.cost_label.setText(f"${self.store.cost_today():.2f} hoy")
@@ -338,6 +439,7 @@ class MainWindow(QMainWindow):
             self.settings.save()
         except OSError:
             log.exception("No se pudieron guardar los ajustes")
+        self.chat_service.cancel_all()
         self.bridge.close()
         if self.tray is not None:
             self.tray.hide()

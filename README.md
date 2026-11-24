@@ -4,8 +4,8 @@ Plataforma **local** de orquestación multiagente para Linux (KDE Plasma 6). Var
 distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen, Ollama…) trabajan como un
 equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada.
 
-> **Estado:** Fase 0 — fundaciones. La ventana, el tema, los datos y los tests están listos;
-> los proveedores llegan en la Fase 1.
+> **Estado:** Fase 1 — proveedores y chat 1:1 con streaming, cancelación y coste.
+> El orquestador y el equipo de agentes llegan en las fases 2–3.
 
 ## Requisitos
 
@@ -40,6 +40,37 @@ También se puede arrancar directamente con `python3 main.py` (`--debug` para lo
 | Por proyecto | `<proyecto>/.vectoria/` (`PROJECT.md`, agentes, skills, worktrees) |
 
 Las carpetas se crean con permisos `0700` y la base de datos con `0600`.
+
+## Proveedores (vista «APIs»)
+
+| Proveedor | Tipo | URL base (verificada 2026-11-23) | Región |
+|---|---|---|---|
+| Anthropic | Messages API (`anthropic-version: 2026-10-21`) | `https://api.anthropic.com/v1` | US |
+| OpenAI | compatible OpenAI | `https://api.openai.com/v1` | US |
+| Gemini | compatible OpenAI | `https://generativelanguage.googleapis.com/v1beta/openai` | US |
+| DeepSeek | compatible OpenAI | `https://api.deepseek.com` | CN |
+| Kimi (Moonshot) | compatible OpenAI | `https://api.moonshot.ai/v1` | CN |
+| GLM (Z.ai) | compatible OpenAI | `https://api.z.ai/api/paas/v4` | CN |
+| Qwen (Model Studio) | compatible OpenAI | `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` | CN |
+| OpenRouter | compatible OpenAI | `https://openrouter.ai/api/v1` | US |
+| Ollama | compatible OpenAI | `http://localhost:11434/v1` (sin clave) | LOCAL |
+
+- Los modelos se listan con **Cargar modelos**; los sugeridos y los precios son orientativos:
+  verifícalos. Sin precio, el coste se muestra como «sin precio».
+- En Ollama el modelo lleva etiqueta (p. ej. `qwen3.5:2b-q4_K_M`). Para desactivar el
+  razonamiento de un modelo local, añade `reasoning_effort: none` a su `extra_body`.
+- Un proyecto **privado** nunca envía contexto a proveedores `CN`. Antes de cada envío se
+  redactan los secretos que aparezcan en tu mensaje.
+- Presupuesto diario por proveedor: aviso al 80 % y aprobación para pasar del 100 %.
+
+### Comprobar que ninguna clave se filtra
+
+```bash
+python3 main.py --check-secrets
+```
+
+Lee las claves del llavero y busca su valor en `~/.config/vectoria`, `~/.local/share/vectoria`
+y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas, nunca claves.
 
 ## Atajos
 
@@ -78,13 +109,15 @@ Los tests usan `VECTORIA_HOME` temporal (nunca tocan tus datos ni tu llavero) y 
 ```
 vectoria/
   paths.py config.py events.py store.py log.py app.py
-  security/   redacción de secretos (y en fases siguientes: llavero, jaula de rutas, políticas)
+  chat.py     chat 1:1 (core sin Qt): streaming, cancelación, coste, presupuesto, política
+  providers/  clientes httpx (OpenAI-compatible, Anthropic, mock), SSE, reintentos, precios
+  security/   llavero (KWallet), redacción de secretos
   ui/         tema, puente Qt, ventana principal, widgets y vistas
-  providers/ agents/ orchestration/ tools/ mcp/ plugins/   (fases 1–6)
+  agents/ orchestration/ tools/ mcp/ plugins/   (fases 1–6)
 templates/  sandbox/  tests/  docs/adr/
 ```
 
 ### Fases
 
-0. Fundaciones ✅ · 1. Proveedores y chat · 2. Agentes, memoria y skills · 3. Orquestación ·
+0. Fundaciones ✅ · 1. Proveedores y chat ✅ · 2. Agentes, memoria y skills · 3. Orquestación ·
 4. Herramientas seguras y sandbox · 5. Oficina virtual · 6. Extras (dictado, MCP, plugins…)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import unittest
 import warnings
 
@@ -16,6 +17,7 @@ from vectoria import paths  # noqa: E402
 from vectoria.config import Settings  # noqa: E402
 from vectoria.events import COST_UPDATED, EventBus  # noqa: E402
 from vectoria.store import Store  # noqa: E402
+from vectoria.providers.mock import MockProvider  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 _qt_messages: list[str] = []
@@ -39,9 +41,16 @@ class MainWindowSmokeTest(TempHomeTestCase):
         self.settings = Settings()
         self.bus = EventBus()
         self.bus.persist_to(self.store)
+        from vectoria.chat import ChatService
+        from vectoria.providers.registry import ProviderRegistry
+        from vectoria.security.secrets import MemorySecretStore
+        self.registry = ProviderRegistry(MemorySecretStore())
+        self.registry._instances["mock"] = MockProvider(delay=0)
+        self.chat = ChatService(self.store, self.registry, self.bus, self.settings)
 
     def tearDown(self):
         qInstallMessageHandler(None)
+        self.chat.shutdown()
         self.store.close()
         super().tearDown()
 
@@ -49,7 +58,7 @@ class MainWindowSmokeTest(TempHomeTestCase):
         from vectoria.ui.main_window import MainWindow
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            win = MainWindow(self.store, self.settings, self.bus)
+            win = MainWindow(self.store, self.settings, self.bus, self.registry, self.chat)
         win.show()
         _app.processEvents()
         return win
@@ -66,13 +75,22 @@ class MainWindowSmokeTest(TempHomeTestCase):
         self.assertTrue(win.sidebar.nav_btns["audit"].isChecked())
         self.assertFalse(win.tab_btns["chat"].isChecked())
 
-        # Enviar un mensaje lo guarda en la base de datos.
+        # Enviar un mensaje: streaming con el proveedor de prueba y respuesta guardada.
+        self.registry._instances["mock"].scripts.append("Respuesta **simulada** completa")
         win.input.editor.setPlainText("Hola equipo")
         win.input._submit()
-        _app.processEvents()
         self.assertEqual(win.stack.currentWidget(), win.chat)
+        deadline = time.time() + 5
+        while self.chat.busy() and time.time() < deadline:
+            _app.processEvents()
+            time.sleep(0.01)
+        for _ in range(20):
+            _app.processEvents()
         msgs = self.store.list_messages(win.conversation_id)
-        self.assertEqual([m["content"] for m in msgs], ["Hola equipo"])
+        self.assertEqual([m["author_type"] for m in msgs], ["user", "agent"])
+        self.assertEqual(msgs[1]["content"], "Respuesta **simulada** completa")
+        self.assertEqual(win.chat.streams, {})
+        self.assertFalse(win.chat._flush.isActive())  # en reposo, sin temporizador
 
         # Comandos con barra.
         win.on_send("/coste")

@@ -53,6 +53,11 @@ DEFAULTS: dict[str, Any] = {
         "compact_ratio": 0.7,
         "chars_per_token": 4,
     },
+    "chat": {
+        "provider": "mock",
+        "model": "mock-rapido",
+        "max_tokens": 8192,
+    },
     "last_project_id": None,
 }
 

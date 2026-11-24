@@ -6,7 +6,37 @@ que salgan hacia un proveedor o lleguen a un log.
 from __future__ import annotations
 
 import re
+import threading
 from dataclasses import dataclass
+
+# Valores literales de claves conocidas (cargadas del llavero en este proceso). Se
+# redactan aunque no encajen con ningún patrón (p. ej. claves «id.secreto» de GLM).
+_known: set[str] = set()
+_known_lock = threading.Lock()
+MIN_KNOWN_LEN = 8
+
+
+def register_secret(value: str | None) -> None:
+    """Recuerda un secreto para redactarlo literalmente en logs, errores y auditoría."""
+    if value and len(value.strip()) >= MIN_KNOWN_LEN:
+        with _known_lock:
+            _known.add(value.strip())
+
+
+def forget_secret(value: str | None) -> None:
+    if value:
+        with _known_lock:
+            _known.discard(value.strip())
+
+
+def _redact_known(text: str, kinds: list[str]) -> str:
+    with _known_lock:
+        known = sorted(_known, key=len, reverse=True)
+    for secret in known:
+        if secret in text:
+            kinds.append("clave")
+            text = text.replace(secret, "[REDACTADO:clave]")
+    return text
 
 # (nombre, patrón). El orden importa: los más específicos primero.
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -60,7 +90,7 @@ def redact(text: str) -> str:
 def redact_with_findings(text: str) -> tuple[str, list[str]]:
     """Redacta y devuelve también la lista de tipos encontrados (para auditoría)."""
     kinds: list[str] = []
-    out = text
+    out = _redact_known(text, kinds)
     for kind, pat in _PATTERNS:
         if kind == "asignacion":
             def _sub(m: re.Match[str]) -> str:

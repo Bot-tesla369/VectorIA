@@ -37,9 +37,14 @@ def _already_running() -> bool:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=APP_ID, description=f"{APP_NAME} {__version__}")
     parser.add_argument("--debug", action="store_true", help="logging detallado en consola")
+    parser.add_argument("--check-secrets", action="store_true",
+                        help="comprueba que ninguna clave del llavero aparece en archivos")
     parser.add_argument("--quit-after", type=int, default=0, metavar="MS",
                         help="cierra la app tras MS milisegundos (pruebas de arranque)")
     args = parser.parse_args(argv)
+    if args.check_secrets:
+        from .selfcheck import run_cli
+        return run_cli()
 
     paths.ensure_dirs()
     setup_logging(logging.DEBUG if args.debug else logging.INFO,
@@ -77,7 +82,19 @@ def main(argv: list[str] | None = None) -> int:
     bus.persist_to(store)
     store.audit("app", "app.start", None, "ok", {"version": __version__})
 
-    win = MainWindow(store, settings, bus)
+    from .chat import ChatService
+    from .providers.registry import ProviderRegistry
+    from .security.secrets import KeyringSecretStore
+
+    secrets = KeyringSecretStore()
+    ok, msg = secrets.available()
+    if not ok:
+        log.warning("Llavero no disponible: %s. No se guardarán claves.", msg)
+    registry = ProviderRegistry(secrets)
+    chat = ChatService(store, registry, bus, settings,
+                       max_workers=int(settings.get("orchestration.max_parallel_agents", 3)))
+
+    win = MainWindow(store, settings, bus, registry, chat)
 
     server = QLocalServer()
     QLocalServer.removeServer(SOCKET_NAME)
@@ -93,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
         from PyQt6.QtCore import QTimer
         QTimer.singleShot(args.quit_after, win.close)
     code = app.exec()
+    chat.cancel_all()
+    chat.pool.shutdown(wait=True, cancel_futures=True)
     store.audit("app", "app.stop", None, "ok")
     store.close()
     log.info("Cerrado con código %s", code)
