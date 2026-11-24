@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="45%" r="60%">
+      <stop offset="0%" stop-color="#ff1744" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#ff1744" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="v" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff4569"/>
+      <stop offset="100%" stop-color="#b2102f"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#000"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#glow)"/>
+  <rect x="9.5" y="9.5" width="237" height="237" rx="54.5" fill="none" stroke="#ff1744" stroke-opacity="0.55" stroke-width="3"/>
+  <!-- nodos: el equipo de agentes -->
+  <circle cx="62" cy="64" r="11" fill="#ff8a80"/>
+  <circle cx="194" cy="64" r="11" fill="#ff8a80"/>
+  <circle cx="128" cy="204" r="13" fill="#ff1744"/>
+  <!-- V formada por dos vectores que convergen -->
+  <path d="M62 64 L128 204 L194 64" fill="none" stroke="url(#v)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M62 64 L194 64" fill="none" stroke="#ff1744" stroke-opacity="0.35" stroke-width="4" stroke-dasharray="6 8" stroke-linecap="round"/>
+</svg>

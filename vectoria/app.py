@@ -1,0 +1,99 @@
+"""Arranque de la aplicación: logging, datos, tema e instancia única."""
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QFont
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+from PyQt6.QtWidgets import QApplication, QMessageBox, QStyleFactory
+
+from . import APP_ID, APP_NAME, __version__, paths
+from .config import Settings
+from .events import EventBus
+from .log import setup_logging
+from .store import Store, StoreError
+
+log = logging.getLogger("vectoria")
+
+SOCKET_NAME = "vectoria-single-instance"
+
+
+def _already_running() -> bool:
+    """True si otra instancia responde; en ese caso se le pide que se muestre."""
+    sock = QLocalSocket()
+    sock.connectToServer(SOCKET_NAME)
+    if sock.waitForConnected(300):
+        sock.write(b"show")
+        sock.flush()
+        sock.waitForBytesWritten(300)
+        sock.disconnectFromServer()
+        return True
+    return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog=APP_ID, description=f"{APP_NAME} {__version__}")
+    parser.add_argument("--debug", action="store_true", help="logging detallado en consola")
+    parser.add_argument("--quit-after", type=int, default=0, metavar="MS",
+                        help="cierra la app tras MS milisegundos (pruebas de arranque)")
+    args = parser.parse_args(argv)
+
+    paths.ensure_dirs()
+    setup_logging(logging.DEBUG if args.debug else logging.INFO,
+                  logging.DEBUG if args.debug else logging.WARNING)
+    log.info("Iniciando %s %s", APP_NAME, __version__)
+
+    QApplication.setApplicationName(APP_ID)
+    QApplication.setApplicationDisplayName(APP_NAME)
+    QApplication.setApplicationVersion(__version__)
+    QApplication.setDesktopFileName(APP_ID)
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QApplication(sys.argv[:1])
+
+    if _already_running():
+        log.info("Ya hay una instancia abierta; se ha traído al frente.")
+        return 0
+
+    from .ui import theme as T
+    from .ui.main_window import MainWindow
+
+    if "Fusion" in QStyleFactory.keys():
+        app.setStyle("Fusion")
+    app.setPalette(T.palette())
+    app.setFont(QFont(T.FONT_UI, 10))
+    app.setStyleSheet(T.QSS)
+
+    try:
+        store = Store()
+    except (StoreError, OSError) as e:
+        log.exception("No se pudo abrir la base de datos")
+        QMessageBox.critical(None, APP_NAME, f"No se pudo abrir la base de datos:\n{e}")
+        return 1
+    settings = Settings()
+    bus = EventBus()
+    bus.persist_to(store)
+    store.audit("app", "app.start", None, "ok", {"version": __version__})
+
+    win = MainWindow(store, settings, bus)
+
+    server = QLocalServer()
+    QLocalServer.removeServer(SOCKET_NAME)
+    if server.listen(SOCKET_NAME):
+        def _on_conn() -> None:
+            conn = server.nextPendingConnection()
+            if conn is not None:
+                conn.readyRead.connect(lambda: (conn.readAll(), win._show_from_tray()))
+        server.newConnection.connect(_on_conn)
+
+    win.show()
+    if args.quit_after:
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(args.quit_after, win.close)
+    code = app.exec()
+    store.audit("app", "app.stop", None, "ok")
+    store.close()
+    log.info("Cerrado con código %s", code)
+    return code

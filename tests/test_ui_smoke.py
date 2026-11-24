@@ -1,0 +1,122 @@
+"""Smoke test de la UI con ``QT_QPA_PLATFORM=offscreen``."""
+from __future__ import annotations
+
+import os
+import unittest
+import warnings
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from helpers import TempHomeTestCase  # noqa: E402
+
+from PyQt6.QtCore import QtMsgType, qInstallMessageHandler  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+from vectoria import paths  # noqa: E402
+from vectoria.config import Settings  # noqa: E402
+from vectoria.events import COST_UPDATED, EventBus  # noqa: E402
+from vectoria.store import Store  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+_qt_messages: list[str] = []
+
+
+def _handler(mode, _ctx, msg):
+    if mode in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
+        _qt_messages.append(msg)
+
+
+class MainWindowSmokeTest(TempHomeTestCase):
+    def setUp(self):
+        super().setUp()
+        from vectoria.ui import theme as T
+        _app.setPalette(T.palette())
+        _app.setStyleSheet(T.QSS)
+        _qt_messages.clear()
+        qInstallMessageHandler(_handler)
+        paths.ensure_dirs()
+        self.store = Store()
+        self.settings = Settings()
+        self.bus = EventBus()
+        self.bus.persist_to(self.store)
+
+    def tearDown(self):
+        qInstallMessageHandler(None)
+        self.store.close()
+        super().tearDown()
+
+    def _window(self):
+        from vectoria.ui.main_window import MainWindow
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            win = MainWindow(self.store, self.settings, self.bus)
+        win.show()
+        _app.processEvents()
+        return win
+
+    def test_open_navigate_close(self):
+        win = self._window()
+        for key in ("office", "tasks", "agents", "skills", "plugins", "providers", "audit",
+                    "settings", "chat"):
+            win.go(key)
+            _app.processEvents()
+            self.assertIs(win.stack.currentWidget(), win.views[key])
+        self.assertTrue(win.tab_btns["chat"].isChecked())
+        win.go("audit")
+        self.assertTrue(win.sidebar.nav_btns["audit"].isChecked())
+        self.assertFalse(win.tab_btns["chat"].isChecked())
+
+        # Enviar un mensaje lo guarda en la base de datos.
+        win.input.editor.setPlainText("Hola equipo")
+        win.input._submit()
+        _app.processEvents()
+        self.assertEqual(win.stack.currentWidget(), win.chat)
+        msgs = self.store.list_messages(win.conversation_id)
+        self.assertEqual([m["content"] for m in msgs], ["Hola equipo"])
+
+        # Comandos con barra.
+        win.on_send("/coste")
+        win.on_send("/limpiar")
+        win.stop_all()
+        self.assertTrue(any(r["action"] == "control.stop_all" for r in self.store.list_audit()))
+
+        # Coste desde un evento de otro hilo/fuente.
+        self.store.record_usage("mock", "m", 1, 1, 1.5)
+        self.bus.emit(COST_UPDATED)
+        _app.processEvents()
+        self.assertEqual(win.cost_label.text(), "$1.50 hoy")
+
+        # Plegar paneles y paleta de comandos.
+        win.toggle_sidebar()
+        win.toggle_right_panel()
+        self.assertFalse(win.sidebar.isVisible())
+        self.assertFalse(win.right.isVisible())
+        self.assertGreater(len(win.palette_commands()), 8)
+
+        win.close()
+        _app.processEvents()
+        self.assertTrue(Settings().get("ui.sidebar_collapsed"))
+        self.assertEqual(_qt_messages, [], _qt_messages)
+
+    def test_project_and_preview(self):
+        proj = self.home / "proyecto"
+        proj.mkdir()
+        (proj / "a.py").write_text("print('hola')\n", encoding="utf-8")
+        (proj / "bin.dat").write_bytes(b"\x00\x01\x02")
+        pid = self.store.add_project("proyecto", str(proj))
+        win = self._window()
+        win.set_project(pid)
+        self.assertTrue(win.sidebar.project_btn.text().startswith("proyecto"))
+        win.sidebar.files_toggle.setChecked(True)
+        _app.processEvents()
+        self.assertTrue(win.sidebar.tree.isVisible())
+        win.preview_file(str(proj / "a.py"))
+        self.assertIn("print('hola')", win.preview.text.toPlainText())
+        win.preview_file(str(proj / "bin.dat"))
+        self.assertIn("binario", win.preview.note.text())
+        win.close()
+        self.assertEqual(_qt_messages, [], _qt_messages)
+
+
+if __name__ == "__main__":
+    unittest.main()
