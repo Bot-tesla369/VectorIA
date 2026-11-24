@@ -103,11 +103,13 @@ def main(argv: list[str] | None = None) -> int:
     from .orchestration.approvals import Approvals
     from .orchestration.orchestrator import Orchestrator
     from .orchestration.taskboard import TaskBoard
-    orchestrator = Orchestrator(chat, TaskBoard(store, bus), Approvals(store, bus))
+    from .tools.sandbox import Sandbox
+    sandbox = Sandbox(settings)
+    orchestrator = Orchestrator(chat, TaskBoard(store, bus), Approvals(store, bus), sandbox)
     # Tareas que quedaron «en curso» si la app se cerró a mitad: vuelven a pendientes.
     store.execute("UPDATE tasks SET status='pending' WHERE status='in_progress'")
 
-    win = MainWindow(store, settings, bus, registry, chat, orchestrator)
+    win = MainWindow(store, settings, bus, registry, chat, orchestrator, sandbox)
 
     server = QLocalServer()
     QLocalServer.removeServer(SOCKET_NAME)

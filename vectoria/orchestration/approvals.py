@@ -15,6 +15,8 @@ log = logging.getLogger("vectoria.approvals")
 
 KIND_NAMES = {
     "plan": "Plan del orquestador",
+    "command": "Ejecutar comando",
+    "delete": "Borrar archivos",
     "budget": "Superar presupuesto",
     "review": "Revisión manual",
     "review_escalation": "Revisión escalada",
@@ -29,6 +31,7 @@ class Approvals:
         self.bus = bus
         self._handlers: dict[str, Handler] = {}
         self._lock = threading.Lock()
+        self._waiters: dict[int, tuple[threading.Event, list[bool]]] = {}
 
     def on(self, kind: str, handler: Handler) -> None:
         self._handlers[kind] = handler
@@ -47,6 +50,31 @@ class Approvals:
         self.bus.emit(E.APPROVAL_REQUESTED, agent_id=agent_id, task_id=task_id, approval_id=aid,
                       kind=kind, title=title)
         return aid
+
+    def request_and_wait(self, kind: str, title: str, detail: dict[str, Any] | None,
+                         cancel: threading.Event | None = None, task_id: int | None = None,
+                         agent_id: str | None = None, timeout: float = 900) -> bool:
+        """Pide una aprobación y bloquea el hilo del agente hasta la decisión del usuario.
+
+        Si se cancela o pasa ``timeout``, cuenta como denegada.
+        """
+        aid = self.request(kind, title, detail, task_id, agent_id)
+        ev, box = threading.Event(), [False]
+        with self._lock:
+            self._waiters[aid] = (ev, box)
+            # Puede haberse resuelto ya (p. ej. desde un suscriptor del evento).
+            row = self.store.query("SELECT status FROM approvals WHERE id=?", (aid,))[0]
+            if row["status"] != "pending":
+                box[0] = row["status"] == "approved"
+                ev.set()
+        deadline = time.time() + timeout
+        while not ev.wait(0.2):
+            if (cancel is not None and cancel.is_set()) or time.time() > deadline:
+                self.resolve(aid, False, actor="sistema")
+                break
+        with self._lock:
+            self._waiters.pop(aid, None)
+        return box[0]
 
     def pending(self) -> list[dict[str, Any]]:
         out = []
@@ -77,6 +105,11 @@ class Approvals:
         self.store.audit(actor, "approval.resolve", f"{r['kind']}#{approval_id}", status)
         self.bus.emit(E.APPROVAL_RESOLVED, task_id=r["task_id"], approval_id=approval_id,
                       kind=r["kind"], approved=approved)
+        with self._lock:
+            waiter = self._waiters.get(approval_id)
+        if waiter:
+            waiter[1][0] = approved
+            waiter[0].set()
         handler = self._handlers.get(r["kind"])
         if handler:
             try:

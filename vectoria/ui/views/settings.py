@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QCheckBox, QFormLayout, QFrame, QGridLayout, QSpinBox,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout,
+                             QHBoxLayout, QSpinBox, QVBoxLayout, QWidget)
 
 from ... import paths
 from ...config import Settings
@@ -11,9 +11,13 @@ from ..widgets.common import button, label
 
 
 class SettingsView(QWidget):
-    def __init__(self, settings: Settings, parent: QWidget | None = None):
+    def __init__(self, settings: Settings, store=None, sandbox=None, project_path=None,
+                 parent: QWidget | None = None):
         super().__init__(parent)
         self.settings = settings
+        self.store = store
+        self.sandbox = sandbox
+        self.project_path = project_path or (lambda: None)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(32, 28, 32, 28)
         lay.setSpacing(6)
@@ -60,6 +64,49 @@ class SettingsView(QWidget):
         form.addRow("", self.saved)
         lay.addWidget(card)
 
+        # --- sandbox
+        lay.addSpacing(14)
+        sb = QFrame()
+        sb.setObjectName("Card")
+        sl = QVBoxLayout(sb)
+        sl.setContentsMargins(20, 18, 20, 18)
+        sl.addWidget(label("Sandbox (Podman)", "H3"))
+        sl.addWidget(label("Los comandos de los agentes solo se ejecutan dentro de un contenedor "
+                           "sin red, sin privilegios y sin tus variables de entorno. Si no hay "
+                           "imagen, los comandos quedan desactivados.", "Muted", wrap=True))
+        row = QHBoxLayout()
+        self.sb_status = label("", "Dim", wrap=True)
+        row.addWidget(self.sb_status, 1)
+        self.build_btn = button("Construir imagen…", "Primary")
+        self.build_btn.clicked.connect(self.build_image)
+        row.addWidget(self.build_btn)
+        sl.addLayout(row)
+        lay.addWidget(sb)
+
+        # --- proyecto
+        lay.addSpacing(14)
+        pc = QFrame()
+        pc.setObjectName("Card")
+        pl = QVBoxLayout(pc)
+        pl.setContentsMargins(20, 18, 20, 18)
+        pl.addWidget(label("Proyecto actual", "H3"))
+        self.proj_label = label("", "Muted", wrap=True)
+        pl.addWidget(self.proj_label)
+        prow = QHBoxLayout()
+        prow.addWidget(label("Sensibilidad"))
+        self.sensitivity = QComboBox()
+        self.sensitivity.addItem("Normal", "normal")
+        self.sensitivity.addItem("Privado (nunca a proveedores CN)", "privado")
+        self.sensitivity.activated.connect(self.save_sensitivity)
+        prow.addWidget(self.sensitivity)
+        prow.addStretch()
+        self.yaml_btn = button("Abrir/crear project.yaml", "Ghost")
+        self.yaml_btn.setToolTip("Lista blanca de comandos y comando de tests del proyecto")
+        self.yaml_btn.clicked.connect(self.open_project_yaml)
+        prow.addWidget(self.yaml_btn)
+        pl.addLayout(prow)
+        lay.addWidget(pc)
+
         lay.addSpacing(14)
         info = QFrame()
         info.setObjectName("Card")
@@ -76,6 +123,83 @@ class SettingsView(QWidget):
             il.addWidget(lb, row, 1)
         lay.addWidget(info)
         lay.addStretch()
+
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        self.refresh_status()
+
+    def refresh_status(self) -> None:
+        if self.sandbox is None:
+            self.sb_status.setText("Sandbox no configurado.")
+            self.build_btn.setEnabled(False)
+        else:
+            from ..worker import run_async
+            self.sb_status.setText("Comprobando…")
+            run_async(self.sandbox.status,
+                      lambda r: self.sb_status.setText(("✓ " if r[0] else "✗ ") + r[1]),
+                      lambda e: self.sb_status.setText(f"✗ {e}"))
+        path = self.project_path()
+        row = None
+        if path and self.store is not None:
+            rows = self.store.query("SELECT * FROM projects WHERE path=?", (path,))
+            row = rows[0] if rows else None
+        self.proj_label.setText(path or "Ningún proyecto abierto (ábrelo en la barra lateral).")
+        for w in (self.sensitivity, self.yaml_btn):
+            w.setEnabled(row is not None)
+        if row is not None:
+            self.sensitivity.setCurrentIndex(max(0, self.sensitivity.findData(row["sensitivity"])))
+
+    def save_sensitivity(self) -> None:
+        path = self.project_path()
+        if not path or self.store is None:
+            return
+        value = self.sensitivity.currentData()
+        self.store.execute("UPDATE projects SET sensitivity=? WHERE path=?", (value, path))
+        self.store.audit("usuario", "project.sensitivity", path, value)
+
+    def open_project_yaml(self) -> None:
+        path = self.project_path()
+        if not path:
+            return
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        from ...security.policy import ensure_project_yaml
+        f = ensure_project_yaml(path)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
+
+    def build_image(self) -> None:
+        if self.sandbox is None:
+            return
+        from PyQt6.QtWidgets import QMessageBox
+        cmd = " ".join(self.sandbox.build_command())
+        if QMessageBox.question(
+                self, "Construir sandbox",
+                "Se descargará la imagen base de Fedora (registry.fedoraproject.org) y se "
+                "instalarán python3, pytest, git y nodejs. Es la única vez que el sandbox usa "
+                f"red. Puede tardar varios minutos.\n\nComando:\n{cmd}\n\n¿Continuar?") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        if self.store is not None:
+            self.store.audit("usuario", "sandbox.build", self.sandbox.image, "aprobado")
+        from ..worker import run_async
+        self.build_btn.setEnabled(False)
+        self.sb_status.setText("Construyendo la imagen… (puedes seguir usando la app)")
+
+        def done(res) -> None:
+            self.build_btn.setEnabled(True)
+            if self.store is not None:
+                self.store.audit("sandbox", "sandbox.build", self.sandbox.image,
+                                 "ok" if res.exit_code == 0 else f"exit {res.exit_code}")
+            if res.exit_code == 0:
+                self.refresh_status()
+            else:
+                self.sb_status.setText("✗ Falló la construcción:\n" + res.output[-600:])
+
+        def fail(e: Exception) -> None:
+            self.build_btn.setEnabled(True)
+            self.sb_status.setText(f"✗ {e}")
+
+        run_async(self.sandbox.build, done, fail)
 
     def save(self) -> None:
         s = self.settings

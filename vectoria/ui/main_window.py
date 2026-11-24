@@ -55,9 +55,11 @@ PLACEHOLDERS = {
 
 class MainWindow(QMainWindow):
     def __init__(self, store: Store, settings: Settings, bus: EventBus,
-                 registry: ProviderRegistry, chat: ChatService, orchestrator: Orchestrator):
+                 registry: ProviderRegistry, chat: ChatService, orchestrator: Orchestrator,
+                 sandbox=None):
         super().__init__()
         self.orch = orchestrator
+        self.sandbox = sandbox
         self.store = store
         self.settings = settings
         self.bus = bus
@@ -137,7 +139,8 @@ class MainWindow(QMainWindow):
                                     lambda: {a.id: a.color for a in self.agents.values()},
                                     {"demo": self.start_demo, "retry": orchestrator.retry_task,
                                      "cancel": orchestrator.cancel_task,
-                                     "integrate": orchestrator.mark_integrated})
+                                     "integrate": self.integrate_task,
+                                     "discard": self.discard_task, "diff": orchestrator.diff})
         self._add_view("tasks", self.tasks_view)
         self.providers_view = ProvidersView(registry, store)
         self.providers_view.providers_changed.connect(self._providers_changed)
@@ -146,7 +149,12 @@ class MainWindow(QMainWindow):
             self._add_view(key, PlaceholderView(title, sub, text, phase))
         self.audit_view = AuditView(store)
         self._add_view("audit", self.audit_view)
-        self._add_view("settings", SettingsView(settings))
+        self.settings_view = SettingsView(settings, store, sandbox, self._project_path)
+        from PyQt6.QtWidgets import QScrollArea
+        settings_scroll = QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setWidget(self.settings_view)
+        self._add_view("settings", settings_scroll)
         self.preview = FilePreviewView()
         self._add_view("preview", self.preview)
         cl.addWidget(self.stack, 1)
@@ -331,7 +339,16 @@ class MainWindow(QMainWindow):
         agent = agent or self.active_agent()
         if agent is None:
             return None
-        return self.chat_service.target_for(agent, self._project_path())
+        handlers = {}
+        project = self._project_path()
+        if project:
+            from ..tools.workspace import Workspace
+            ws = Workspace(project, None, audit=lambda a, t, r, aid=agent.id:
+                           self.store.audit(aid, a, t, r))
+            # En el chat 1:1 solo hay lectura; escribir y ejecutar es cosa de las tareas.
+            handlers = ws.handlers([t for t in agent.tools
+                                    if t in ("read_file", "list_dir", "search_text")])
+        return self.chat_service.target_for(agent, project, handlers)
 
     def _agent_name(self, agent_id: str | None) -> tuple[str, str]:
         a = self.agents.get(agent_id or "")
@@ -517,10 +534,17 @@ class MainWindow(QMainWindow):
             md += [f"{i}. **{t['title']}** → @{t['assignee']}"
                    + (f" (depende de {', '.join('#' + str(x) for x in t['depends_on'])})"
                       if t.get("depends_on") else "") for i, t in enumerate(d["tasks"], 1)]
+        if d.get("command"):
+            md.append(f"### Comando (se ejecutará en el sandbox, red: "
+                      f"{'SÍ' if d.get('network') else 'no'})\n```\n{d['command']}\n```")
+        if d.get("files"):
+            md.append("### Archivos\n" + "\n".join(f"- `{f}`" for f in d["files"]))
         for key, title in (("motivo", "Motivo"), ("notes", "Notas del revisor"),
                            ("result", "Entrega")):
             if d.get(key):
                 md.append(f"### {title}\n{d[key]}")
+        if d.get("patch"):
+            md.append(f"### Parche\n```diff\n{d['patch'][:3000]}\n```")
         box = QMessageBox(self)
         box.setWindowTitle("Aprobación")
         box.setTextFormat(Qt.TextFormat.MarkdownText)
@@ -533,6 +557,34 @@ class MainWindow(QMainWindow):
             self.decide_approval(approval_id, True)
         elif box.clickedButton() is deny:
             self.decide_approval(approval_id, False)
+
+    def integrate_task(self, task_id: int, dialog: QWidget | None = None) -> None:
+        """Botón «Integrar»: es la aprobación humana del merge local."""
+        task = self.orch.board.get(task_id)
+        if task is None:
+            return
+        if task.worktree and QMessageBox.question(
+                self, "Integrar", f"¿Integrar «{task.title}» en tu rama actual?\n\n"
+                "Se hará un merge local (--no-ff). Nada se publica.") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        ok, msg, conflicts = self.orch.integrate(task_id)
+        if ok:
+            QMessageBox.information(self, "Integrada", msg)
+            if dialog is not None:
+                dialog.accept()  # type: ignore[attr-defined]
+        else:
+            extra = ("\n\nArchivos en conflicto:\n• " + "\n• ".join(conflicts)) if conflicts else ""
+            QMessageBox.warning(self, "No integrada", msg + extra +
+                                ("\n\nPuedes reintentar la tarea (reasignándola si quieres) "
+                                 "para que un agente resuelva el conflicto." if conflicts else ""))
+        self.tasks_view.refresh()
+
+    def discard_task(self, task_id: int) -> None:
+        if QMessageBox.question(self, "Descartar", "¿Descartar los cambios de esta tarea? Se "
+                                "borran su worktree y su rama.") == QMessageBox.StandardButton.Yes:
+            self.orch.discard(task_id)
+            self.tasks_view.refresh()
 
     def start_demo(self, text: str = "") -> None:
         """Equipo simulado con el proveedor de prueba: plan, paralelo, revisión, resumen."""

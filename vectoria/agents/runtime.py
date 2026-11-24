@@ -83,7 +83,7 @@ class AgentRuntime:
 
         while True:
             result.iterations += 1
-            req = ChatRequest(model=target.model, system=system, messages=messages, tools=specs,
+            req = ChatRequest(model=target.model, system=system, messages=list(messages), tools=specs,
                               max_tokens=target.max_tokens, temperature=target.temperature)
             resp = provider.chat(req, on_token, cancel, on_reasoning)
             cost = cost_usd(cfg.price(target.model), resp.usage, cfg.cache_in_input)

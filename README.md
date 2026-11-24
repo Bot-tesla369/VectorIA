@@ -4,8 +4,8 @@ Plataforma **local** de orquestación multiagente para Linux (KDE Plasma 6). Var
 distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen, Ollama…) trabajan como un
 equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada.
 
-> **Estado:** beta · Fase 3 — orquestador, tareas en paralelo con revisión y aprobaciones.
-> Las herramientas de archivos, git worktrees y el sandbox llegan en la Fase 4.
+> **Estado:** beta · Fase 4 — herramientas seguras: jaula de rutas, worktrees git por tarea,
+> sandbox Podman sin red, aprobaciones y botón «Integrar». La oficina virtual llega en la Fase 5.
 
 ## Requisitos
 
@@ -97,8 +97,8 @@ y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas,
    Ajustes). Cada trabajador entrega con `submit_result`.
 4. El **revisor** responde `approve` o `request_changes`; tras 2 ciclos sin aprobar, la tarea
    se escala a ti. Si no hay revisor listo, la revisión es manual.
-5. Las aprobadas quedan en **Listo para integrar** (vista Tareas). En esta beta «integrar» solo
-   marca la tarea como hecha; el merge real con git llega en la Fase 4.
+5. Las aprobadas quedan en **Listo para integrar** (vista Tareas). Abre la tarea, revisa el
+   **diff** y pulsa **Integrar**: merge local `--no-ff` en tu rama actual (nunca push).
 6. Al terminar, el orquestador escribe un resumen en el chat.
 
 `/demo` (o el botón ▶ Demo de Tareas) simula todo el flujo con el proveedor de prueba: plan,
@@ -106,6 +106,23 @@ dos tareas en paralelo, una revisión con cambios y el resumen, sin gastar token
 `⏹`/`Ctrl+.` detiene todo, y cada tarea se puede detener, reasignar o reintentar desde su
 detalle. Límites: llamadas a herramientas por tarea, ciclos de revisión, tiempo por tarea y
 presupuestos (al agotarse, se pide aprobación).
+
+## Herramientas seguras (Fase 4)
+
+- **Worktree por tarea**: los agentes que escriben trabajan en
+  `<proyecto>/.vectoria/worktrees/<id>` (rama `vectoria/task-<id>`). El proyecto debe ser un
+  repo git con al menos un commit; `.vectoria/` se excluye vía `.git/info/exclude`.
+- **Jaula de rutas**: nada fuera del worktree/proyecto; enlaces que escapan, `.git`, `.env*`,
+  `*.pem`, `*.key`, `id_*`, `*secret*` y `*credentials*` siempre bloqueados. Cada intento queda
+  en **Auditoría** (`jail.block.*`).
+- **Sandbox**: `run_command` solo dentro de `podman run --network=none --cap-drop=ALL …` sin
+  tus variables de entorno. Construye la imagen en **Ajustes → Sandbox** (necesita red una vez).
+  Sin imagen, los comandos quedan desactivados (nunca se ejecutan en tu equipo).
+- **Aprobaciones**: comandos fuera de la lista blanca, primer uso de cada tipo de comando,
+  red y borrado de archivos esperan tu decisión en el panel derecho.
+- **`.vectoria/project.yaml`** (Ajustes → Proyecto): `sensitivity`, `allowed_commands` y
+  `test_command`, que se ejecuta en el sandbox antes de cada revisión; el revisor recibe el
+  diff y la salida de los tests.
 
 ## Atajos
 
@@ -150,11 +167,11 @@ vectoria/
   ui/         tema, puente Qt, ventana principal, widgets y vistas
   agents/     AGENT.md, memoria, skills y ContextBuilder
   orchestration/  tablero de tareas, orquestador (scheduler, revisión), aprobaciones, @menciones
-  tools/      catálogo y ejecución de herramientas (archivos y comandos en la Fase 4)
+  tools/      catálogo, workspace (archivos/git/comandos), worktrees git y sandbox Podman
 templates/  sandbox/  tests/  docs/adr/
 ```
 
 ### Fases
 
 0. Fundaciones ✅ · 1. Proveedores y chat ✅ · 2. Agentes, memoria y skills ✅ · 3. Orquestación ✅ ·
-4. Herramientas seguras y sandbox · 5. Oficina virtual · 6. Extras (dictado, MCP, plugins…)
+4. Herramientas seguras y sandbox ✅ · 5. Oficina virtual · 6. Extras (dictado, MCP, plugins…)

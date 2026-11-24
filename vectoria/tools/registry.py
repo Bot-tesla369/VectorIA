@@ -50,11 +50,16 @@ TOOLS: dict[str, ToolInfo] = {t.name: t for t in [
     ToolInfo("list_dir", "Lista una carpeta del proyecto.", _obj(path=S), phase=4),
     ToolInfo("search_text", "Busca texto en el proyecto.", _obj(query=S, path=S),
              required=("query",), phase=4),
-    ToolInfo("write_file", "Escribe un archivo en tu worktree.", _obj(path=S, content=S),
+    ToolInfo("write_file", "Crea o sobrescribe un archivo de tu worktree (ruta relativa).",
+             _obj(path=S, content=S),
              required=("path", "content"), needs=("write",), phase=4),
-    ToolInfo("apply_patch", "Aplica un parche unificado en tu worktree.", _obj(patch=S),
+    ToolInfo("apply_patch", "Aplica un parche en formato diff unificado (git) en tu worktree.",
+             _obj(patch=S),
              required=("patch",), needs=("write",), phase=4),
-    ToolInfo("run_command", "Ejecuta un comando en el sandbox sin red.", _obj(command=S),
+    ToolInfo("run_command", "Ejecuta un comando en el sandbox (contenedor sin red) dentro de "
+             "tu worktree. Fuera de la lista blanca pide aprobación al usuario.",
+             _obj(command=S, network={"type": "boolean",
+                                      "description": "Pedir acceso a red (requiere aprobación)"}),
              required=("command",), needs=("commands",), phase=4),
     ToolInfo("git_status", "Estado git de tu worktree.", _obj(), phase=4),
     ToolInfo("git_diff", "Diff de tu worktree.", _obj(), phase=4),
@@ -107,4 +112,6 @@ def validate_args(name: str, args: dict[str, Any]) -> str | None:
             return f"«{key}» debe ser texto"
         if expected == "integer" and not isinstance(value, int):
             return f"«{key}» debe ser un número entero"
+        if expected == "boolean" and not isinstance(value, bool):
+            return f"«{key}» debe ser true o false"
     return None

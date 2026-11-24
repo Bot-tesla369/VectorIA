@@ -14,6 +14,7 @@ from ...providers.pricing import format_cost
 from ...store import Store
 from .. import theme as T
 from ..widgets.common import button, clear_layout, dot_pixmap, label
+from ..widgets.diff_view import DiffView
 from .chat import markdown_to_html
 
 COLUMNS = [
@@ -91,7 +92,17 @@ class TaskDetail(QDialog):
         if task.review_notes:
             md.append(f"### Notas del revisor\n{task.review_notes}")
         body.setHtml(markdown_to_html("\n\n".join(md)))
-        lay.addWidget(body, 2)
+        diff = actions["diff"](task.id) if task.worktree else ""
+        if diff:
+            from PyQt6.QtWidgets import QTabWidget
+            tabs = QTabWidget()
+            tabs.addTab(body, "Detalle")
+            tabs.addTab(DiffView(diff), "Diff (lo que se integrará)")
+            if task.status == "approved":
+                tabs.setCurrentIndex(1)
+            lay.addWidget(tabs, 3)
+        else:
+            lay.addWidget(body, 2)
         lay.addWidget(label("Herramientas usadas", "H3"))
         calls = store.query("SELECT created_at, agent_id, tool, status, duration_ms, result_summary "
                             "FROM tool_calls WHERE task_id=? ORDER BY id", (task.id,))
@@ -123,10 +134,16 @@ class TaskDetail(QDialog):
             stop = button("Detener", "Danger")
             stop.clicked.connect(lambda: (actions["cancel"](task.id), self.accept()))
             row.addWidget(stop)
+        if task.worktree and task.status not in ("done",):
+            discard = button("Descartar cambios", "Danger")
+            discard.setToolTip("Borra el worktree y la rama de esta tarea.")
+            discard.clicked.connect(lambda: (actions["discard"](task.id), self.accept()))
+            row.addWidget(discard)
         if task.status == "approved":
-            integ = button("Marcar como integrada", "Primary")
-            integ.setToolTip("Beta: el merge real con git worktrees llega en la Fase 4.")
-            integ.clicked.connect(lambda: (actions["integrate"](task.id), self.accept()))
+            integ = button("Integrar", "Primary")
+            integ.setToolTip("Merge local (--no-ff) de la rama de la tarea en tu rama actual."
+                             if task.worktree else "Tarea sin cambios de código: se marca hecha.")
+            integ.clicked.connect(lambda: actions["integrate"](task.id, self))
             row.addWidget(integ)
         close = button("Cerrar")
         close.clicked.connect(self.accept)

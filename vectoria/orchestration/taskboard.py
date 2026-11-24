@@ -42,6 +42,7 @@ class Task:
     conversation_id: int | None = None
     project_id: int | None = None
     result: str | None = None
+    worktree: str | None = None
     review_cycles: int = 0
     review_notes: str | None = None
     cost_usd: float = 0.0
@@ -58,7 +59,8 @@ class Task:
                    acceptance=r["acceptance"], assignee=r["assignee_agent_id"],
                    status=r["status"], depends_on=deps, plan_id=r["plan_id"],
                    conversation_id=r["conversation_id"], project_id=r["project_id"],
-                   result=r["result"], review_cycles=r["review_cycles"],
+                   result=r["result"], worktree=r["worktree"],
+                   review_cycles=r["review_cycles"],
                    review_notes=r["review_notes"], cost_usd=r["cost_usd"],
                    created_at=r["created_at"], updated_at=r["updated_at"])
 

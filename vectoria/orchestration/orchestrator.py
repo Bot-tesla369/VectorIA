@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from pathlib import Path
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +25,10 @@ from ..agents.definition import AgentDef
 from ..chat import BudgetExceeded, ChatService, ChatTarget
 from ..providers.base import ChatMessage, ProviderError
 from ..providers.registry import ConfigError
+from ..security.policy import load_project_config
+from ..tools.git import GitError, Worktrees
+from ..tools.sandbox import Sandbox
+from ..tools.workspace import Workspace
 from .approvals import Approvals
 from .taskboard import STATUS_NAMES, TERMINAL, Task, TaskBoard, TaskError
 
@@ -58,8 +63,10 @@ def _roster(agents: list[AgentDef], ready: Callable[[AgentDef], str]) -> str:
 
 
 class Orchestrator:
-    def __init__(self, chat: ChatService, board: TaskBoard, approvals: Approvals):
+    def __init__(self, chat: ChatService, board: TaskBoard, approvals: Approvals,
+                 sandbox: Sandbox | None = None):
         self.chat = chat
+        self.sandbox = sandbox
         self.board = board
         self.approvals = approvals
         self.store = chat.store
@@ -264,21 +271,101 @@ class Orchestrator:
         self.board.update(task_id, **fields)
         self.kick()
 
-    def mark_integrated(self, task_id: int) -> None:
-        """Beta: el usuario marca la tarea como integrada (el merge real llega en la Fase 4)."""
+    # ------------------------------------------------------------ worktrees
+    def _project_path(self, task: Task) -> str | None:
+        row = self.store.get_project(task.project_id) if task.project_id else None
+        return row["path"] if row is not None else None
+
+    def worktrees_for(self, task: Task) -> Worktrees | None:
+        path = self._project_path(task)
+        return Worktrees(path) if path else None
+
+    def diff(self, task_id: int) -> str:
         t = self.board.get(task_id)
-        if t and t.status == "approved":
+        if t is None or not t.worktree:
+            return ""
+        try:
+            wts = self.worktrees_for(t)
+            return wts.diff(task_id) if wts else ""
+        except GitError as e:
+            return f"(no se pudo obtener el diff: {e})"
+
+    def integrate(self, task_id: int) -> tuple[bool, str, list[str]]:
+        """Integra (merge local) una tarea aprobada. Es la aprobación humana del merge."""
+        t = self.board.get(task_id)
+        if t is None or t.status != "approved":
+            return False, "Solo se integran tareas en «Listo para integrar».", []
+        if not t.worktree:
             self.board.update(task_id, status="done")
-            self.store.audit("usuario", "task.integrate", f"#{task_id}", "ok")
+            self.store.audit("usuario", "task.integrate", f"#{task_id}", "ok (sin cambios)")
+            return True, "Tarea sin cambios de código: marcada como hecha.", []
+        try:
+            wts = self.worktrees_for(t)
+            assert wts is not None
+            res = wts.merge(task_id, t.title)
+        except (GitError, AssertionError) as e:
+            return False, f"No se pudo integrar: {e}", []
+        self.store.audit("usuario", "task.integrate", f"#{task_id}",
+                         "ok" if res.ok else "conflicto", {"conflictos": res.conflicts})
+        if not res.ok:
+            return False, res.message, res.conflicts
+        wts.remove(task_id)
+        self.board.update(task_id, status="done", worktree=None)
+        return True, res.message, []
+
+    def discard(self, task_id: int) -> None:
+        """Descarta los cambios de una tarea (borra su worktree y su rama)."""
+        t = self.board.get(task_id)
+        if t is None:
+            return
+        self.cancel_task(task_id)
+        if t.worktree:
+            try:
+                wts = self.worktrees_for(t)
+                if wts:
+                    wts.remove(task_id)
+            except GitError:
+                pass
+        self.board.update(task_id, status="cancelled", worktree=None)
+        self.store.audit("usuario", "task.discard", f"#{task_id}", "ok")
+
+    def mark_integrated(self, task_id: int) -> None:
+        """Compatibilidad: equivale a integrar."""
+        self.integrate(task_id)
 
     # ----------------------------------------------------------------- ejecución
+    def _workspace(self, agent: AgentDef, task: Task, cancel: threading.Event,
+                   write: bool) -> Workspace:
+        """Herramientas de archivos/git/comandos del agente para esta tarea."""
+        project = self._project_path(task)
+        wt_path = None
+        wts = None
+        if project and task.worktree:
+            wts = self.worktrees_for(task)
+            wt_path = task.worktree
+        pcfg = load_project_config(project)
+
+        def ask(kind: str, title: str, detail: dict[str, Any]) -> bool:
+            return self.approvals.request_and_wait(kind, f"@{agent.id} · #{task.id}: {title}",
+                                                   detail, cancel, task.id, agent.id)
+
+        def audit(action: str, target: str, result: str) -> None:
+            self.store.audit(agent.id, action, f"#{task.id} {target}", result)
+
+        return Workspace(
+            wt_path or project, wt_path if write else None, worktrees=wts, task_id=task.id,
+            sandbox=self.sandbox if write else None,
+            allowed_commands=[*agent.permissions.allowed_commands, *pcfg.allowed_commands],
+            network_allowed=agent.permissions.network, ask=ask, audit=audit,
+            project_key=project or "")
+
     def _target(self, agent: AgentDef, task: Task, handlers: dict[str, Any],
-                terminal: tuple[str, ...]) -> ChatTarget:
+                terminal: tuple[str, ...], workspace: Workspace | None = None) -> ChatTarget:
         agent = self._maybe_demo(agent, self.is_demo(task.plan_id))
         handlers = {**handlers, **self._message_handler(agent.id, task.conversation_id, task.id)}
-        project = self.store.get_project(task.project_id) if task.project_id else None
-        return self.chat.target_for(agent, project["path"] if project else None, handlers,
-                                    terminal)
+        if workspace is not None:
+            handlers = {**workspace.handlers(agent.tools), **handlers}
+        return self.chat.target_for(agent, self._project_path(task), handlers, terminal)
 
     def _run_agent(self, target: ChatTarget, prompt: str, task: Task, cancel: threading.Event,
                    kind: str) -> tuple[str, tuple[str, dict[str, Any]] | None]:
@@ -354,6 +441,20 @@ class Orchestrator:
             return
         task = self.board.update(task_id, status="in_progress")
 
+        # --- worktree (solo agentes que escriben o ejecutan comandos, con proyecto git)
+        needs_wt = agent.permissions.write != "none" or agent.permissions.commands == "sandbox"
+        wts: Worktrees | None = None
+        # La demo nunca toca el proyecto del usuario.
+        if needs_wt and self._project_path(task) and not self.is_demo(task.plan_id):
+            try:
+                wts = self.worktrees_for(task)
+                assert wts is not None
+                path = wts.create(task_id)
+                task = self.board.update(task_id, worktree=str(path))
+            except GitError as e:
+                self.board.update(task_id, status="failed", result=f"Worktree: {e}")
+                return
+
         # --- trabajo
         submitted: dict[str, str] = {}
 
@@ -364,7 +465,8 @@ class Orchestrator:
         # submit_result es el canal de entrega de toda tarea; el resto, solo lo declarado.
         tools = list(dict.fromkeys([*agent.tools, "submit_result"]))
         worker = self._target(replace(agent, tools=tools), task,
-                              {"submit_result": submit_result}, WORKER_TERMINAL)
+                              {"submit_result": submit_result}, WORKER_TERMINAL,
+                              self._workspace(agent, task, cancel, write=wts is not None))
         try:
             text, _ = self._run_agent(worker, self._worker_prompt(task), task, cancel, "work")
         except ProviderError as e:
@@ -374,6 +476,16 @@ class Orchestrator:
             self.board.update(task_id, status="failed", result=f"Configuración: {e}")
             return
         result = submitted.get("summary") or text or "(sin entrega)"
+        diff, tests = "", ""
+        if wts is not None:
+            try:
+                wts.commit_all(task_id, f"VectorIA: tarea #{task_id} — {task.title}"[:200])
+                diff = wts.diff(task_id)
+            except GitError as e:
+                diff = f"(no se pudo preparar el diff: {e})"
+            tests = self._run_tests(task)
+            if tests:
+                result += f"\n\n### Tests en el sandbox\n```\n{tests[-3000:]}\n```"
         task = self.board.update(task_id, status="review", result=result,
                                  cost_usd=self.store.task_cost(task_id))
         if cancel.is_set():
@@ -403,10 +515,14 @@ class Orchestrator:
         rtools = list(dict.fromkeys([*reviewer.tools, "approve", "request_changes"]))
         rtarget = self._target(replace(reviewer, tools=rtools), task,
                                {"approve": approve, "request_changes": request_changes},
-                               REVIEW_TERMINAL)
+                               REVIEW_TERMINAL,
+                               self._workspace(reviewer, task, cancel, write=False))
         prompt = (f"# Revisión de la tarea #{task.id}: {task.title}\n\n{task.description}\n\n"
                   f"## Criterios de aceptación\n{task.acceptance or '(no especificados)'}\n\n"
                   f"## Entrega de @{task.assignee}\n" + wrap_untrusted(result, "entrega") +
+                  (f"\n\n## Diff (lo que se integraría)\n" + wrap_untrusted(diff or "(sin cambios)",
+                                                                             "diff")
+                   if wts is not None else "") +
                   f"\n\nCiclo de revisión: {task.review_cycles + 1} de {max_cycles}.\n"
                   "Responde llamando a `approve(notes)` si cumple los criterios, o a "
                   "`request_changes(notes)` con cambios concretos y priorizados.")
@@ -436,6 +552,24 @@ class Orchestrator:
             return
         self.board.update(task_id, status="changes_requested", review_cycles=cycles,
                           review_notes=verdict["notes"], cost_usd=cost)
+
+    def _run_tests(self, task: Task) -> str:
+        """Ejecuta ``test_command`` del proyecto en el sandbox sin red (si está configurado)."""
+        project = self._project_path(task)
+        cmd = load_project_config(project).test_command
+        if not cmd or not task.worktree:
+            return ""
+        if self.sandbox is None:
+            return "(tests no ejecutados: sandbox no configurado)"
+        ok, msg = self.sandbox.status()
+        if not ok:
+            return f"(tests no ejecutados: {msg})"
+        try:
+            res = self.sandbox.run(cmd, Path(task.worktree))
+        except RuntimeError as e:
+            return f"(tests no ejecutados: {e})"
+        self.store.audit("sandbox", "tests.run", f"#{task.id} {cmd}", f"exit {res.exit_code}")
+        return f"$ {cmd}\n{res.summary()}"
 
     def _handle_error(self, task: Task, target: ChatTarget, e: ProviderError,
                       phase: str = "trabajo") -> None:

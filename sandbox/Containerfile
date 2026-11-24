@@ -1,0 +1,10 @@
+# Imagen del sandbox de VectorIA: entorno mínimo para ejecutar tests de los agentes.
+# Se construye una vez (con red) desde Ajustes; después todo corre con --network=none.
+FROM registry.fedoraproject.org/fedora-minimal:44
+
+RUN microdnf install -y --setopt=install_weak_deps=0 \
+        python3 python3-pytest git-core nodejs npm \
+    && microdnf clean all
+
+WORKDIR /work
+CMD ["sh"]
