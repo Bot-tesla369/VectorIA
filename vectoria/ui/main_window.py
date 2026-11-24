@@ -23,6 +23,7 @@ from ..store import Store
 from . import theme as T
 from .bridge import QtBridge
 from .views.agents import AgentsView
+from .views.office import OfficeView
 from .views.audit import AuditView
 from .views.chat import ChatView
 from .views.file_preview import FilePreviewView
@@ -43,10 +44,6 @@ log = logging.getLogger("vectoria.ui")
 TABS = [("chat", "Chat", "Ctrl+1"), ("office", "Oficina", "Ctrl+2"), ("tasks", "Tareas", "Ctrl+3")]
 
 PLACEHOLDERS = {
-    "office": ("Oficina", "Vista en tiempo real de lo que hace cada agente.",
-               "Cada agente tendrá su escritorio con avatar, anillo de estado y un bocadillo con su "
-               "última acción. Las entregas se animan entre escritorios y hay una **Sala de "
-               "revisión**. En reposo no se redibuja nada.", "Fase 5"),
     "plugins": ("Plugins", "Paquetes declarativos de agentes, skills y servidores MCP.",
                 "Un plugin es solo un paquete de archivos (`plugin.yaml`, `agents/`, `skills/`, "
                 "`mcp.json`). **Nunca** se importa código Python de un plugin.", "Fase 6"),
@@ -142,6 +139,10 @@ class MainWindow(QMainWindow):
                                      "integrate": self.integrate_task,
                                      "discard": self.discard_task, "diff": orchestrator.diff})
         self._add_view("tasks", self.tasks_view)
+        self.office = OfficeView()
+        self.office.open_chat.connect(self.open_agent_chat)
+        self.office.demo_requested.connect(lambda: self.start_demo(stay="office"))
+        self._add_view("office", self.office)
         self.providers_view = ProvidersView(registry, store)
         self.providers_view.providers_changed.connect(self._providers_changed)
         self._add_view("providers", self.providers_view)
@@ -301,6 +302,7 @@ class MainWindow(QMainWindow):
         assert self.chat.target is not None
         self.chat.target.load(agents, active)
         self.input.editor.set_agents(list(self.agents))
+        self.office.set_agents(agents)
         self.refresh_team()
 
     def _agent_changed(self, agent_id: str) -> None:
@@ -447,6 +449,7 @@ class MainWindow(QMainWindow):
         name, color = self._agent_name(ev.agent_id)
         rid = str(p.get("request_id") or "")
         background = rid.startswith(("task-", "summary-"))
+        self.office.on_event(ev)
         if ev.type in (events.TASK_CREATED, events.TASK_UPDATED):
             self.tasks_view.schedule_refresh()
             return
@@ -520,7 +523,7 @@ class MainWindow(QMainWindow):
     def decide_approval(self, approval_id: int, approved: bool) -> None:
         self.orch.approvals.resolve(approval_id, approved)
         self.refresh_approvals()
-        if approved:
+        if approved and self.current_view not in ("office", "tasks"):
             self.go("tasks")
 
     def view_approval(self, approval_id: int) -> None:
@@ -586,13 +589,22 @@ class MainWindow(QMainWindow):
             self.orch.discard(task_id)
             self.tasks_view.refresh()
 
-    def start_demo(self, text: str = "") -> None:
+    def open_agent_chat(self, agent_id: str) -> None:
+        """Doble clic en un escritorio: chat 1:1 con ese agente."""
+        assert self.chat.target is not None
+        idx = self.chat.target.agent.findData(agent_id)
+        if idx >= 0:
+            self.chat.target.agent.setCurrentIndex(idx)
+        self.go("chat")
+        self.input.focus()
+
+    def start_demo(self, text: str = "", stay: str = "chat") -> None:
         """Equipo simulado con el proveedor de prueba: plan, paralelo, revisión, resumen."""
         orch = next((a for a in self.agents.values() if a.role == "orchestrator"), None)
         if orch is None:
             self.chat.add_message("error", "Demo", "No hay ningún agente con rol orquestador.")
             return
-        self.go("chat")
+        self.go(stay)
         text = text or "Diseña una pequeña app de notas con etiquetas"
         conv = self._ensure_conversation()
         self.chat.add_message("user", "Tú", f"▶ Demo → @{orch.id}  {text}")
@@ -601,6 +613,17 @@ class MainWindow(QMainWindow):
         self._dispatch(conv, text, target)
 
     def refresh_team(self) -> None:
+        """Agrupa las actualizaciones del panel del equipo (muchos eventos seguidos)."""
+        if not hasattr(self, "_team_timer"):
+            from PyQt6.QtCore import QTimer
+            self._team_timer = QTimer(self)
+            self._team_timer.setSingleShot(True)
+            self._team_timer.setInterval(150)
+            self._team_timer.timeout.connect(self._refresh_team_now)
+        if not self._team_timer.isActive():
+            self._team_timer.start()
+
+    def _refresh_team_now(self) -> None:
         self.right.set_team([
             {"name": a.name, "model": f"{a.provider}/{a.model or '—'}",
              "status": self.agent_status.get(a.id, "idle"),
@@ -664,6 +687,11 @@ class MainWindow(QMainWindow):
         self.chat_service.cancel_all()
         self.orch.stop_all()
         self.bridge.close()
+        # Temporizadores diferidos: que no disparen con la base de datos ya cerrada.
+        for timer in (getattr(self, "_team_timer", None), self.tasks_view._timer,
+                      self.office.anim.timer):
+            if timer is not None:
+                timer.stop()
         if self.tray is not None:
             self.tray.hide()
         super().closeEvent(e)

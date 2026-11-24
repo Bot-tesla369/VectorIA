@@ -26,6 +26,9 @@ _qt_messages: list[str] = []
 def _handler(mode, _ctx, msg):
     if mode in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
         _qt_messages.append(msg)
+    if mode in (QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
+        import sys
+        print(f"[Qt] {msg}", file=sys.stderr, flush=True)
 
 
 class MainWindowSmokeTest(TempHomeTestCase):
@@ -142,6 +145,56 @@ class MainWindowSmokeTest(TempHomeTestCase):
         self._pump(lambda: False, 0.5)
         done_col = win.tasks_view.counts[3].text()
         self.assertEqual(done_col, "3")
+        win.close()
+        self.assertEqual(_qt_messages, [], _qt_messages)
+
+    def test_office_live_and_idle_cpu(self):
+        """Criterio Fase 5: estados y entregas en tiempo real; en reposo, sin redibujar."""
+        from vectoria.ui.views.office import DeskItem
+        win = self._window()
+        win.go("office")
+        office = win.office
+        self.assertGreaterEqual(len(office.desks), 6)
+        self.assertTrue(office.desks["orquestador"].central)
+        self.assertFalse(office.anim.active)          # recién abierta: nada que animar
+        seen_status, links = set(), [0]
+        orig_link = office.link
+
+        def counting(*a, **k):
+            links[0] += 1
+            return orig_link(*a, **k)
+        office.link = counting
+        orig_status = DeskItem.set_status
+
+        def track(desk, status):
+            seen_status.add(status)
+            return orig_status(desk, status)
+        DeskItem.set_status = track
+        try:
+            win.start_demo(stay="office")
+            self._pump(lambda: bool(self.orch.approvals.pending()))
+            win.decide_approval(self.orch.approvals.pending()[0]["id"], True)
+            self.assertIs(win.stack.currentWidget(), office)   # la demo se queda en la oficina
+            self._pump(lambda: all(t.status == "approved" for t in self.orch.board.recent())
+                       and not self.orch.running(), 20)
+        finally:
+            DeskItem.set_status = orig_status
+        self.assertTrue({"thinking", "tool"} <= seen_status, seen_status)
+        self.assertGreaterEqual(links[0], 4)            # asignaciones y entregas animadas
+        self.assertTrue(any(office.activity[a] for a in ("asistente", "programador")))
+        # Clic y doble clic
+        office.show_detail("programador")
+        self.assertTrue(office.detail.isVisible())
+        office.open_chat.emit("revisor")
+        self.assertEqual(win.chat.target.current_agent(), "revisor")
+        # Esperar a que terminen las animaciones: el temporizador se detiene solo.
+        self._pump(lambda: not office.anim.active, 8)
+        self.assertFalse(office.anim.active)
+        self.assertEqual(office.cards, {})
+        cpu0 = time.process_time()
+        self._pump(lambda: False, 2.0)
+        cpu = time.process_time() - cpu0
+        self.assertLess(cpu, 0.4, f"CPU en reposo: {cpu:.3f}s en 2s")
         win.close()
         self.assertEqual(_qt_messages, [], _qt_messages)
 

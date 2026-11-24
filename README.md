@@ -4,8 +4,8 @@ Plataforma **local** de orquestación multiagente para Linux (KDE Plasma 6). Var
 distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen, Ollama…) trabajan como un
 equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada.
 
-> **Estado:** beta · Fase 4 — herramientas seguras: jaula de rutas, worktrees git por tarea,
-> sandbox Podman sin red, aprobaciones y botón «Integrar». La oficina virtual llega en la Fase 5.
+> **Estado:** beta · Fases 0–5 hechas (hasta la oficina virtual). Pendiente: Fase 6 (extras:
+> dictado, MCP, plugins, `web_fetch`, exportar equipos, historial con búsqueda).
 
 ## Requisitos
 
@@ -124,6 +124,16 @@ presupuestos (al agotarse, se pide aprobación).
   `test_command`, que se ejecuta en el sandbox antes de cada revisión; el revisor recibe el
   diff y la salida de los tests.
 
+## Oficina virtual (Fase 5)
+
+Vista **Oficina** (`Ctrl+2`): cada agente es un escritorio con avatar, anillo de estado y un
+bocadillo con su última acción («Editando app.py», «Ejecutando pytest…»). El orquestador está
+en la mesa central; las asignaciones, mensajes y entregas se animan como líneas punteadas, y
+las tareas en revisión viajan a la **Sala de revisión**. Clic en un escritorio: detalle y
+actividad reciente; doble clic: chat 1:1. **▶ Demo** muestra un equipo simulado sin gastar
+tokens. Un único temporizador a 30 FPS funciona solo mientras hay animaciones: en reposo la
+oficina no consume CPU (medido: ~0,4 % con la vista abierta).
+
 ## Atajos
 
 | Atajo | Acción |
@@ -174,4 +184,4 @@ templates/  sandbox/  tests/  docs/adr/
 ### Fases
 
 0. Fundaciones ✅ · 1. Proveedores y chat ✅ · 2. Agentes, memoria y skills ✅ · 3. Orquestación ✅ ·
-4. Herramientas seguras y sandbox ✅ · 5. Oficina virtual · 6. Extras (dictado, MCP, plugins…)
+4. Herramientas seguras y sandbox ✅ · 5. Oficina virtual ✅ · 6. Extras (dictado, MCP, plugins…)
