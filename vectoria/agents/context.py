@@ -40,7 +40,7 @@ class ContextBuilder:
         self.cpt = chars_per_token
 
     def system_prompt(self, agent: AgentDef, memory: AgentMemory,
-                      project_path: str | None = None) -> str:
+                      project_path: str | None = None, extra: list[str] | None = None) -> str:
         parts = [BASE_SYSTEM.strip()]
         parts.append(f"## Tu identidad\nEres **{agent.name}** (`@{agent.id}`), rol `{agent.role}`.\n\n"
                      f"{agent.instructions.strip()}")
@@ -61,11 +61,12 @@ class ContextBuilder:
             if cat:
                 parts.append("## Skills disponibles\nCarga una con `use_skill(name)` cuando la "
                              f"necesites:\n{cat}")
+        parts.extend(x.strip() for x in (extra or []) if x and x.strip())
         return "\n\n".join(parts) + "\n"
 
     def build(self, agent: AgentDef, memory: AgentMemory, history: list[ChatMessage],
-              project_path: str | None = None) -> BuiltContext:
-        system = self.system_prompt(agent, memory, project_path)
+              project_path: str | None = None, extra: list[str] | None = None) -> BuiltContext:
+        system = self.system_prompt(agent, memory, project_path, extra)
         msgs = list(history)
         budget = int(self.window_tokens * self.compact_ratio)
 

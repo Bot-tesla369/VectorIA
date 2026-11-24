@@ -54,6 +54,7 @@ DEFAULTS: dict[str, Any] = {
         "chars_per_token": 4,
     },
     "chat": {
+        "agent": "orquestador",
         "provider": "mock",
         "model": "mock-rapido",
         "max_tokens": 8192,

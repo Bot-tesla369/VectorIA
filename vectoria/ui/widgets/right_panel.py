@@ -1,11 +1,11 @@
 """Panel derecho: estado del equipo y cola de aprobaciones."""
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .. import theme as T
-from .common import clear_layout, dot_pixmap, label, separator
+from .common import button, clear_layout, dot_pixmap, label, separator
 
 
 class AgentRow(QFrame):
@@ -27,10 +27,13 @@ class AgentRow(QFrame):
 
 
 class RightPanel(QFrame):
+    decide = pyqtSignal(int, bool)   # id de aprobación, aprobada
+    view = pyqtSignal(int)
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("RightPanel")
-        self.setFixedWidth(250)
+        self.setFixedWidth(270)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 18, 14, 14)
         lay.setSpacing(6)
@@ -77,4 +80,24 @@ class RightPanel(QFrame):
             box.addWidget(label("Nada pendiente.", "Dim"))
             return
         for it in items:
-            box.addWidget(label(f"▸ {it.get('title', it.get('kind', 'Aprobación'))}", "Muted", wrap=True))
+            card = QFrame()
+            card.setObjectName("AccentCard")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(10, 8, 10, 8)
+            cl.setSpacing(4)
+            cl.addWidget(label(it.get("kind_name", it.get("kind", "")).upper(), "Section"))
+            cl.addWidget(label(it.get("title", "Aprobación"), "H3", wrap=True))
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            view = button("Ver", "Ghost")
+            view.clicked.connect(lambda _=False, i=it["id"]: self.view.emit(i))
+            deny = button("Denegar", "Danger")
+            deny.clicked.connect(lambda _=False, i=it["id"]: self.decide.emit(i, False))
+            ok = button("Aprobar", "Primary")
+            ok.clicked.connect(lambda _=False, i=it["id"]: self.decide.emit(i, True))
+            row.addWidget(view)
+            row.addStretch()
+            row.addWidget(deny)
+            row.addWidget(ok)
+            cl.addLayout(row)
+            box.addWidget(card)

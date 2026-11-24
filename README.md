@@ -4,8 +4,8 @@ Plataforma **local** de orquestación multiagente para Linux (KDE Plasma 6). Var
 distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen, Ollama…) trabajan como un
 equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada.
 
-> **Estado:** beta · Fase 2 — agentes con `AGENT.md`, memoria persistente, skills y `@menciones`.
-> El orquestador y las tareas en paralelo llegan en la Fase 3.
+> **Estado:** beta · Fase 3 — orquestador, tareas en paralelo con revisión y aprobaciones.
+> Las herramientas de archivos, git worktrees y el sandbox llegan en la Fase 4.
 
 ## Requisitos
 
@@ -88,6 +88,25 @@ y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas,
 - Beta: las herramientas de archivos, comandos y orquestación aparecen en el editor pero aún
   no se ejecutan (fases 3–4); el agente recibe un aviso si intenta usarlas.
 
+## Orquestación (Fase 3)
+
+1. Con el **Orquestador** como agente activo, tu petición se divide en tareas
+   (`create_tasks`) con criterios de aceptación, responsable y dependencias.
+2. El plan aparece en **Aprobaciones** (panel derecho): *Ver*, *Aprobar* o *Denegar*.
+3. Las tareas sin dependencias pendientes se ejecutan **en paralelo** (máx. configurable en
+   Ajustes). Cada trabajador entrega con `submit_result`.
+4. El **revisor** responde `approve` o `request_changes`; tras 2 ciclos sin aprobar, la tarea
+   se escala a ti. Si no hay revisor listo, la revisión es manual.
+5. Las aprobadas quedan en **Listo para integrar** (vista Tareas). En esta beta «integrar» solo
+   marca la tarea como hecha; el merge real con git llega en la Fase 4.
+6. Al terminar, el orquestador escribe un resumen en el chat.
+
+`/demo` (o el botón ▶ Demo de Tareas) simula todo el flujo con el proveedor de prueba: plan,
+dos tareas en paralelo, una revisión con cambios y el resumen, sin gastar tokens.
+`⏹`/`Ctrl+.` detiene todo, y cada tarea se puede detener, reasignar o reintentar desde su
+detalle. Límites: llamadas a herramientas por tarea, ciclos de revisión, tiempo por tarea y
+presupuestos (al agotarse, se pide aprobación).
+
 ## Atajos
 
 | Atajo | Acción |
@@ -130,11 +149,12 @@ vectoria/
   security/   llavero (KWallet), redacción de secretos
   ui/         tema, puente Qt, ventana principal, widgets y vistas
   agents/     AGENT.md, memoria, skills y ContextBuilder
-  orchestration/ tools/   @menciones y herramientas (memoria y skills; resto en fases 3–4)
+  orchestration/  tablero de tareas, orquestador (scheduler, revisión), aprobaciones, @menciones
+  tools/      catálogo y ejecución de herramientas (archivos y comandos en la Fase 4)
 templates/  sandbox/  tests/  docs/adr/
 ```
 
 ### Fases
 
-0. Fundaciones ✅ · 1. Proveedores y chat ✅ · 2. Agentes, memoria y skills ✅ · 3. Orquestación ·
+0. Fundaciones ✅ · 1. Proveedores y chat ✅ · 2. Agentes, memoria y skills ✅ · 3. Orquestación ✅ ·
 4. Herramientas seguras y sandbox · 5. Oficina virtual · 6. Extras (dictado, MCP, plugins…)

@@ -100,7 +100,14 @@ def main(argv: list[str] | None = None) -> int:
     chat = ChatService(store, registry, bus, settings, agents=agents, skills=skills,
                        max_workers=int(settings.get("orchestration.max_parallel_agents", 3)))
 
-    win = MainWindow(store, settings, bus, registry, chat)
+    from .orchestration.approvals import Approvals
+    from .orchestration.orchestrator import Orchestrator
+    from .orchestration.taskboard import TaskBoard
+    orchestrator = Orchestrator(chat, TaskBoard(store, bus), Approvals(store, bus))
+    # Tareas que quedaron «en curso» si la app se cerró a mitad: vuelven a pendientes.
+    store.execute("UPDATE tasks SET status='pending' WHERE status='in_progress'")
+
+    win = MainWindow(store, settings, bus, registry, chat, orchestrator)
 
     server = QLocalServer()
     QLocalServer.removeServer(SOCKET_NAME)
@@ -117,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(args.quit_after, win.close)
     code = app.exec()
     chat.cancel_all()
+    orchestrator.shutdown()
     chat.pool.shutdown(wait=True, cancel_futures=True)
     store.audit("app", "app.stop", None, "ok")
     store.close()

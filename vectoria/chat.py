@@ -19,16 +19,15 @@ from .agents.base_prompt import BASE_SYSTEM
 from .agents.context import ContextBuilder
 from .agents.definition import DEFAULT_AGENT, AgentDef, AgentRepository
 from .agents.memory import AgentMemory
+from .agents.runtime import AgentRuntime
 from .agents.skills import SkillRepository
 from .config import Settings
 from .events import EventBus
-from .providers.base import ChatMessage, ChatRequest, ProviderError, Usage
-from .providers.pricing import cost_usd
+from .providers.base import ChatMessage, ProviderError
 from .providers.registry import ConfigError, ProviderRegistry
 from .security.redact import redact_with_findings
 from .store import Store
-from .tools.memory_tools import ToolExecutor, summarize_args
-from .tools.registry import available_specs
+from .tools.memory_tools import ToolExecutor
 
 log = logging.getLogger("vectoria.chat")
 
@@ -64,6 +63,8 @@ class ChatTarget:
     budget_daily_usd: float | None = None
     color: str = "#ff1744"
     project_path: str | None = None
+    terminal_tools: tuple[str, ...] = ()
+    extra_context: list[str] = field(default_factory=list)
 
 
 def check_region_policy(sensitivity: str, region: str, provider_name: str) -> None:
@@ -90,6 +91,7 @@ class ChatService:
             self.skills, window_tokens=int(settings.get("context.window_tokens", 128_000) or 128_000),
             compact_ratio=float(settings.get("context.compact_ratio", 0.7)),
             chars_per_token=int(settings.get("context.chars_per_token", 4)))
+        self.runtime = AgentRuntime(store, registry, bus, settings)
         self.pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="vectoria-chat")
         self._cancels: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
@@ -132,16 +134,19 @@ class ChatService:
         return AgentMemory(self.agents.memory_dir(agent_id),
                            int(self.settings.get("memory.index_max_lines", 200)))
 
-    def target_for(self, agent: AgentDef, project_path: str | None = None) -> ChatTarget:
+    def target_for(self, agent: AgentDef, project_path: str | None = None,
+                   handlers: dict[str, Any] | None = None, terminal: tuple[str, ...] = (),
+                   extra_context: list[str] | None = None) -> ChatTarget:
         """Construye el destino de chat a partir de un ``AGENT.md``."""
         memory = self.memory_for(agent.id)
         return ChatTarget(
             provider_id=agent.provider, model=agent.model, agent_id=agent.id,
             agent_name=agent.name, system="", max_tokens=agent.max_tokens,
             temperature=agent.temperature, tools=list(agent.tools),
-            executor=ToolExecutor(agent, memory, self.skills),
+            executor=ToolExecutor(agent, memory, self.skills, handlers),
             budget_daily_usd=agent.budget_daily_usd, color=agent.color,
-            project_path=project_path)
+            project_path=project_path, terminal_tools=terminal,
+            extra_context=list(extra_context or []))
 
     # ------------------------------------------------------------------ envío
     def preflight(self, target: ChatTarget, sensitivity: str = "normal") -> None:
@@ -232,65 +237,14 @@ class ChatService:
         self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="thinking", request_id=request_id)
         partial: list[str] = []
         t0 = time.monotonic()
-        total = Usage()
-        total_cost: float | None = None
-        texts: list[str] = []
-        iterations = 0
-        max_iter = int(self.settings.get("limits.max_tool_calls_per_task", 25))
-
-        def on_token(piece: str) -> None:
-            partial.append(piece)
-            self.bus.emit(E.AGENT_TOKEN, agent_id=agent, request_id=request_id, text=piece)
-
-        reasoning_seen = {"n": 0}
-
-        def on_reasoning(_piece: str) -> None:
-            reasoning_seen["n"] += 1
-            if reasoning_seen["n"] == 1:
-                self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="thinking",
-                              request_id=request_id, detail="razonando")
-
         try:
-            provider = self.registry.create(cfg.id)
             messages = list(history)
             system = target.system
             if target.executor is not None:
                 built = self.context.build(target.executor.agent, target.executor.memory,
-                                           messages, target.project_path)
+                                           messages, target.project_path, target.extra_context)
                 system, messages = built.system, built.messages
-            specs = available_specs(target.tools)
-            while True:
-                iterations += 1
-                req = ChatRequest(model=target.model, system=system, messages=messages,
-                                  tools=specs, max_tokens=target.max_tokens,
-                                  temperature=target.temperature)
-                resp = provider.chat(req, on_token, cancel, on_reasoning)
-                cost = cost_usd(cfg.price(target.model), resp.usage, cfg.cache_in_input)
-                self.store.record_usage(cfg.id, target.model, resp.usage.input_tokens,
-                                        resp.usage.output_tokens, cost, agent_id=agent)
-                for k in ("input_tokens", "output_tokens", "cache_read_tokens",
-                          "cache_write_tokens"):
-                    setattr(total, k, getattr(total, k) + getattr(resp.usage, k))
-                if cost is not None:
-                    total_cost = (total_cost or 0.0) + cost
-                if resp.text:
-                    texts.append(resp.text)
-                if not resp.tool_calls:
-                    break
-                if iterations >= max_iter:
-                    texts.append(f"*(Se alcanzó el límite de {max_iter} llamadas a herramientas; "
-                                 "se detiene el agente.)*")
-                    break
-                if cancel.is_set():
-                    raise ProviderError("cancelled")
-                messages.append(resp.to_message(cfg.id))
-                for tc in resp.tool_calls:
-                    messages.append(self._exec_tool(target, request_id, tc.id, tc.name,
-                                                    tc.arguments))
-                if resp.text:
-                    on_token("\n\n")
-                self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="thinking",
-                              request_id=request_id)
+            res = self.runtime.run(target, system, messages, cancel, request_id, partial=partial)
         except (ProviderError, ConfigError) as e:
             err = e if isinstance(e, ProviderError) else ProviderError("config", str(e))
             text = "".join(partial)
@@ -318,50 +272,21 @@ class ChatService:
             with self._lock:
                 self._cancels.pop(request_id, None)
 
-        final_text = "\n\n".join(texts)
-        if not final_text and resp.reasoning and resp.stop_reason == "max_tokens":
-            final_text = ("*(El modelo agotó el límite de tokens mientras razonaba y no llegó a "
-                          "responder. Sube `max_tokens` en el agente o desactiva el razonamiento "
-                          "del modelo, p. ej. `reasoning_effort: none` en su `extra_body`.)*")
-        # Los bloques originales solo se guardan si no hubo herramientas de por medio.
-        raw = resp.raw_content if iterations == 1 else None
+        total, total_cost, final_text = res.usage, res.cost_usd, res.text
         meta = dict(meta_base, usage=asdict(total), cost_usd=total_cost,
-                    stop_reason=resp.stop_reason, raw=raw, iterations=iterations)
+                    stop_reason=res.stop_reason, raw=res.raw, iterations=res.iterations)
         msg_id = self.store.add_message(conversation_id, "agent", final_text, agent_id=agent,
                                         meta=meta)
         self.store.audit(agent, "chat", f"{cfg.id}/{target.model}", "ok",
                          {"in": total.input_tokens, "out": total.output_tokens,
-                          "cost": total_cost, "iter": iterations,
+                          "cost": total_cost, "iter": res.iterations,
                           "ms": int((time.monotonic() - t0) * 1000)})
         self.bus.emit(E.AGENT_MESSAGE, agent_id=agent, request_id=request_id, kind="final",
                       text=final_text, message_id=msg_id, provider=cfg.id, model=target.model,
-                      usage=asdict(total), cost_usd=total_cost, stop_reason=resp.stop_reason)
+                      usage=asdict(total), cost_usd=total_cost, stop_reason=res.stop_reason)
         self.bus.emit(E.COST_UPDATED, agent_id=agent, provider=cfg.id, cost_usd=total_cost)
         self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="idle", request_id=request_id)
         self._check_budget_warning(cfg.id, cfg.name, cfg.budget_daily_usd)
-
-    def _exec_tool(self, target: ChatTarget, request_id: str, call_id: str, name: str,
-                   args: dict[str, Any]) -> ChatMessage:
-        agent = target.agent_id
-        self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="tool", request_id=request_id,
-                      tool=name)
-        self.bus.emit(E.TOOL_CALL, agent_id=agent, request_id=request_id, tool=name,
-                      args=summarize_args(args))
-        t0 = time.monotonic()
-        if target.executor is None:
-            ok, result = False, f"No tienes herramientas disponibles («{name}» denegada)."
-        else:
-            ok, result = target.executor.run(name, args)
-        ms = int((time.monotonic() - t0) * 1000)
-        status = "ok" if ok else "error"
-        self.store.execute(
-            "INSERT INTO tool_calls(task_id, agent_id, tool, args_json, result_summary, status,"
-            " duration_ms, created_at) VALUES (NULL,?,?,?,?,?,?,?)",
-            (agent, name, summarize_args(args, 2000), result[:300], status, ms, time.time()))
-        self.store.audit(agent, f"tool.{name}", summarize_args(args), status)
-        self.bus.emit(E.TOOL_RESULT, agent_id=agent, request_id=request_id, tool=name, ok=ok,
-                      summary=result[:200], args=summarize_args(args, 60))
-        return ChatMessage("tool", result, tool_call_id=call_id, is_error=not ok)
 
     def _check_budget_warning(self, pid: str, name: str, budget: float | None) -> None:
         if not budget:

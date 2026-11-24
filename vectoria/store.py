@@ -128,6 +128,41 @@ MIGRATIONS: list[str] = [
     CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
     BEGIN SELECT RAISE(ABORT, 'audit_log es de solo inserción'); END;
     """,
+    # 2 — Fase 3: estados «proposed» (plan sin aprobar) y «approved» (listo para integrar),
+    # plan, conversación, ciclos de revisión, notas y coste por tarea.
+    """
+    CREATE TABLE tasks_new (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+        parent_id INTEGER REFERENCES tasks_new(id) ON DELETE CASCADE,
+        plan_id TEXT,
+        conversation_id INTEGER,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        acceptance TEXT NOT NULL DEFAULT '',
+        assignee_agent_id TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN
+            ('proposed','pending','in_progress','review','changes_requested','approved','done',
+             'failed','cancelled')),
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        worktree TEXT,
+        result TEXT,
+        review_cycles INTEGER NOT NULL DEFAULT 0,
+        review_notes TEXT,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    INSERT INTO tasks_new (id, project_id, parent_id, title, description, acceptance,
+        assignee_agent_id, status, depends_on_json, worktree, result, created_at, updated_at)
+        SELECT id, project_id, parent_id, title, description, acceptance, assignee_agent_id,
+        status, depends_on_json, worktree, result, created_at, updated_at FROM tasks;
+    DROP TABLE tasks;
+    ALTER TABLE tasks_new RENAME TO tasks;
+    CREATE INDEX idx_tasks_project_status ON tasks(project_id, status);
+    CREATE INDEX idx_tasks_parent ON tasks(parent_id);
+    CREATE INDEX idx_tasks_plan ON tasks(plan_id);
+    """,
 ]
 
 
@@ -280,6 +315,10 @@ class Store:
         lt = time.localtime()
         midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
         return self.cost_since(midnight, **kw)
+
+    def task_cost(self, task_id: int) -> float:
+        return float(self.query("SELECT COALESCE(SUM(cost_usd),0) AS c FROM usage WHERE task_id=?",
+                                (task_id,))[0]["c"])
 
     def pending_approvals_count(self) -> int:
         return int(self.query("SELECT COUNT(*) AS n FROM approvals WHERE status='pending'")[0]["n"])

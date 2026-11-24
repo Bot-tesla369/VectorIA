@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from ..agents.base_prompt import wrap_untrusted
 from ..agents.definition import AgentDef
@@ -19,10 +19,18 @@ MAX_RESULT_CHARS = 20_000
 class ToolExecutor:
     """Ejecuta las herramientas permitidas a un agente. Nunca lanza: devuelve (ok, texto)."""
 
-    def __init__(self, agent: AgentDef, memory: AgentMemory, skills: SkillRepository):
+    def __init__(self, agent: AgentDef, memory: AgentMemory, skills: SkillRepository,
+                 handlers: dict[str, Callable[[dict[str, Any]], tuple[bool, str]]] | None = None):
         self.agent = agent
         self.memory = memory
         self.skills = skills
+        # Herramientas aportadas por el orquestador (Fase 3): create_tasks, submit_result…
+        self.handlers = dict(handlers or {})
+
+    def available(self) -> list[str]:
+        """Herramientas del agente que se pueden ejecutar ya (implementadas o inyectadas)."""
+        return [t for t in self.agent.tools if t in TOOLS and
+                (TOOLS[t].phase <= IMPLEMENTED_PHASE or t in self.handlers)]
 
     def run(self, name: str, args: dict[str, Any]) -> tuple[bool, str]:
         if name not in self.agent.tools:
@@ -31,13 +39,16 @@ class ToolExecutor:
         info = TOOLS.get(name)
         if info is None:
             return False, f"Herramienta desconocida «{name}»."
-        if info.phase > IMPLEMENTED_PHASE:
+        if info.phase > IMPLEMENTED_PHASE and name not in self.handlers:
             return False, f"«{name}» todavía no está disponible en esta versión beta."
         err = validate_args(name, args)
         if err:
             return False, f"Argumentos inválidos para «{name}»: {err}."
         try:
-            ok, text = getattr(self, f"_{name}")(**args)
+            if name in self.handlers:
+                ok, text = self.handlers[name](args)
+            else:
+                ok, text = getattr(self, f"_{name}")(**args)
         except TypeError as e:
             return False, f"Argumentos inválidos para «{name}»: {e}."
         except AgentMemoryError as e:

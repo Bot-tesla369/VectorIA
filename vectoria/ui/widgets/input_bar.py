@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QPlainTextEdit, QP
 from .common import button, icon
 
 SLASH_COMMANDS = {
+    "/demo": "Equipo simulado trabajando (sin gastar tokens)",
     "/plan": "Muestra el plan actual del orquestador",
     "/detener": "Detiene a todos los agentes",
     "/equipo": "Muestra el estado del equipo",

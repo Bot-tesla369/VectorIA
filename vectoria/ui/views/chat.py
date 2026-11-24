@@ -224,9 +224,11 @@ class ChatView(QWidget):
     def show_welcome(self) -> None:
         self.add_message(
             "system", "VectorIA",
-            "**Bienvenido.** Elige arriba el agente activo y su modelo, o escribe `@id` al "
-            "principio del mensaje para hablar con otro agente. El orquestador llega en la "
-            "Fase 3.\n\n"
+            "**Bienvenido.** Lo que escribas va al agente activo (arriba). Con el "
+            "**Orquestador** activo, tu petición se divide en tareas que el equipo ejecuta en "
+            "paralelo y un revisor valida; `@id` habla con un agente concreto.\n\n"
+            "- `/demo` muestra un equipo simulado trabajando, sin gastar tokens.\n"
+            "- `/plan` resume el plan actual; las aprobaciones salen en el panel derecho.\n"
             "- Configura tus claves en **APIs** (se guardan en KWallet).\n"
             "- `/detener` o `Ctrl+.` cancela la respuesta en curso; `/coste` muestra el gasto.\n"
             "- `Ctrl+K` abre la paleta de comandos; `Ctrl+1/2/3` cambia de vista.")

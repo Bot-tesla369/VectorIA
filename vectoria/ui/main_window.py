@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMen
 from .. import APP_NAME, events
 from ..agents.definition import AgentDef, AgentError
 from ..chat import BudgetExceeded, ChatService, ChatTarget
+from ..orchestration.orchestrator import Orchestrator
 from ..orchestration.router import route
 from ..config import Settings
 from ..events import Event, EventBus
@@ -29,6 +30,7 @@ from .views.placeholder import PlaceholderView
 from .views.providers import ProvidersView
 from .views.settings import SettingsView
 from .views.skills import SkillsView
+from .views.tasks import TasksView
 from .widgets.command_palette import CommandPalette
 from .widgets.common import button, icon, label
 from .widgets.input_bar import SLASH_COMMANDS, InputBar
@@ -45,10 +47,6 @@ PLACEHOLDERS = {
                "Cada agente tendrá su escritorio con avatar, anillo de estado y un bocadillo con su "
                "última acción. Las entregas se animan entre escritorios y hay una **Sala de "
                "revisión**. En reposo no se redibuja nada.", "Fase 5"),
-    "tasks": ("Tareas", "Tablero kanban del trabajo del equipo.",
-              "Columnas **Pendiente · En curso · Revisión · Listo para integrar · Hecho**. Cada "
-              "tarjeta abrirá su detalle con descripción, agente, herramientas usadas, diff y coste.",
-              "Fase 3"),
     "plugins": ("Plugins", "Paquetes declarativos de agentes, skills y servidores MCP.",
                 "Un plugin es solo un paquete de archivos (`plugin.yaml`, `agents/`, `skills/`, "
                 "`mcp.json`). **Nunca** se importa código Python de un plugin.", "Fase 6"),
@@ -57,8 +55,9 @@ PLACEHOLDERS = {
 
 class MainWindow(QMainWindow):
     def __init__(self, store: Store, settings: Settings, bus: EventBus,
-                 registry: ProviderRegistry, chat: ChatService):
+                 registry: ProviderRegistry, chat: ChatService, orchestrator: Orchestrator):
         super().__init__()
+        self.orch = orchestrator
         self.store = store
         self.settings = settings
         self.bus = bus
@@ -134,6 +133,12 @@ class MainWindow(QMainWindow):
         self.agents_view.agents_changed.connect(self.reload_agents)
         self._add_view("agents", self.agents_view)
         self._add_view("skills", SkillsView(chat.skills, store))
+        self.tasks_view = TasksView(orchestrator.board, store,
+                                    lambda: {a.id: a.color for a in self.agents.values()},
+                                    {"demo": self.start_demo, "retry": orchestrator.retry_task,
+                                     "cancel": orchestrator.cancel_task,
+                                     "integrate": orchestrator.mark_integrated})
+        self._add_view("tasks", self.tasks_view)
         self.providers_view = ProvidersView(registry, store)
         self.providers_view.providers_changed.connect(self._providers_changed)
         self._add_view("providers", self.providers_view)
@@ -149,6 +154,8 @@ class MainWindow(QMainWindow):
 
         # ------------------------------------------------------ panel derecho
         self.right = RightPanel()
+        self.right.decide.connect(self.decide_approval)
+        self.right.view.connect(self.view_approval)
         body.addWidget(self.right)
 
         # ------------------------------------------------------ barra de entrada
@@ -163,6 +170,7 @@ class MainWindow(QMainWindow):
         self.refresh_projects()
         self.reload_agents()
         self.refresh_cost()
+        self.refresh_approvals()
         self.input.focus()
 
     # ----------------------------------------------------------------- vistas
@@ -348,7 +356,11 @@ class MainWindow(QMainWindow):
             self.chat.add_message("error", "No enviado", "Escribe algo después de la mención.")
             return
         conv = self._ensure_conversation()
-        target = self.current_target(agent)
+        if agent.role == "orchestrator":
+            target = self.orch.planning_target(agent, conv, self.settings.get("last_project_id"),
+                                               self._project_path())
+        else:
+            target = self.current_target(agent)
         assert target is not None
         shown = text if r.agent_id else f"→ @{agent.id}  {text}"
         self.chat.add_message("user", "Tú", shown)
@@ -375,7 +387,16 @@ class MainWindow(QMainWindow):
 
     def run_slash(self, text: str) -> None:
         cmd = text.split()[0].lower()
-        if cmd == "/limpiar":
+        if cmd == "/demo":
+            self.start_demo(text[len("/demo"):].strip())
+        elif cmd == "/plan":
+            tasks = self.orch.board.recent(30)
+            if not tasks:
+                self.chat.add_message("system", "Plan", "Todavía no hay tareas.")
+            else:
+                plan = tasks[-1].plan_id or ""
+                self.chat.add_message("system", "Plan", self.orch.board.summary(plan))
+        elif cmd == "/limpiar":
             self.chat.clear()
         elif cmd == "/detener":
             self.stop_all()
@@ -407,6 +428,34 @@ class MainWindow(QMainWindow):
     def _on_event(self, ev: Event) -> None:
         p = ev.payload
         name, color = self._agent_name(ev.agent_id)
+        rid = str(p.get("request_id") or "")
+        background = rid.startswith(("task-", "summary-"))
+        if ev.type in (events.TASK_CREATED, events.TASK_UPDATED):
+            self.tasks_view.schedule_refresh()
+            return
+        if ev.type in (events.APPROVAL_REQUESTED, events.APPROVAL_RESOLVED):
+            self.refresh_approvals()
+            if ev.type == events.APPROVAL_REQUESTED:
+                self.notify("Aprobación pendiente", p.get("title", ""))
+            return
+        if background and ev.type in (events.AGENT_TOKEN, events.TOOL_RESULT, events.TOOL_CALL):
+            return
+        if background and ev.type == events.AGENT_STATUS:
+            self.agent_status[ev.agent_id or ""] = p.get("status", "idle")
+            self.refresh_team()
+            return
+        if ev.type == events.AGENT_MESSAGE and p.get("kind") in ("coordination", "question",
+                                                                  "summary"):
+            kind = p["kind"]
+            if kind == "coordination":
+                to_name, _ = self._agent_name(p.get("to"))
+                self.chat.add_message("coordination", f"{name} → {to_name}", p.get("text", ""))
+            elif kind == "question":
+                self.chat.add_message("agent", f"{name} pregunta", p.get("text", ""), color)
+            else:
+                self.chat.add_message("agent", name, p.get("text", ""), color)
+                self.notify("Plan terminado", "El orquestador ha escrito el resumen.")
+            return
         if ev.type == events.AGENT_TOKEN:
             self.chat.append_token(p["request_id"], name, p.get("text", ""), color)
         elif ev.type == events.AGENT_STATUS:
@@ -443,6 +492,61 @@ class MainWindow(QMainWindow):
             self.notify("Presupuesto", p.get("text", ""))
         elif ev.type == events.STOP_ALL:
             self.chat.add_message("system", "VectorIA", "⏹ Se ha pedido detener a todos los agentes.")
+
+    # ------------------------------------------------------------ aprobaciones
+    def refresh_approvals(self) -> None:
+        items = self.orch.approvals.pending()
+        self.right.set_approvals(items)
+        if not self.right.isVisible() and items:
+            self.right.setVisible(True)
+
+    def decide_approval(self, approval_id: int, approved: bool) -> None:
+        self.orch.approvals.resolve(approval_id, approved)
+        self.refresh_approvals()
+        if approved:
+            self.go("tasks")
+
+    def view_approval(self, approval_id: int) -> None:
+        item = next((a for a in self.orch.approvals.pending() if a["id"] == approval_id), None)
+        if item is None:
+            return
+        d = item["detail"]
+        md = [f"## {item['kind_name']}", item["title"]]
+        if d.get("tasks"):
+            md.append("### Tareas propuestas")
+            md += [f"{i}. **{t['title']}** → @{t['assignee']}"
+                   + (f" (depende de {', '.join('#' + str(x) for x in t['depends_on'])})"
+                      if t.get("depends_on") else "") for i, t in enumerate(d["tasks"], 1)]
+        for key, title in (("motivo", "Motivo"), ("notes", "Notas del revisor"),
+                           ("result", "Entrega")):
+            if d.get(key):
+                md.append(f"### {title}\n{d[key]}")
+        box = QMessageBox(self)
+        box.setWindowTitle("Aprobación")
+        box.setTextFormat(Qt.TextFormat.MarkdownText)
+        box.setText("\n\n".join(md))
+        approve = box.addButton("Aprobar", QMessageBox.ButtonRole.AcceptRole)
+        deny = box.addButton("Denegar", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Cerrar", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is approve:
+            self.decide_approval(approval_id, True)
+        elif box.clickedButton() is deny:
+            self.decide_approval(approval_id, False)
+
+    def start_demo(self, text: str = "") -> None:
+        """Equipo simulado con el proveedor de prueba: plan, paralelo, revisión, resumen."""
+        orch = next((a for a in self.agents.values() if a.role == "orchestrator"), None)
+        if orch is None:
+            self.chat.add_message("error", "Demo", "No hay ningún agente con rol orquestador.")
+            return
+        self.go("chat")
+        text = text or "Diseña una pequeña app de notas con etiquetas"
+        conv = self._ensure_conversation()
+        self.chat.add_message("user", "Tú", f"▶ Demo → @{orch.id}  {text}")
+        target = self.orch.planning_target(orch, conv, self.settings.get("last_project_id"),
+                                           self._project_path(), demo=True)
+        self._dispatch(conv, text, target)
 
     def refresh_team(self) -> None:
         self.right.set_team([
@@ -506,6 +610,7 @@ class MainWindow(QMainWindow):
         except OSError:
             log.exception("No se pudieron guardar los ajustes")
         self.chat_service.cancel_all()
+        self.orch.stop_all()
         self.bridge.close()
         if self.tray is not None:
             self.tray.hide()

@@ -1,6 +1,7 @@
 """Proveedor falso con guiones: para tests y para el modo demostración, sin gastar tokens."""
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections import deque
@@ -45,8 +46,41 @@ class MockProvider(Provider):
         return Script(text=item) if isinstance(item, str) else item
 
     @staticmethod
-    def _default(req: ChatRequest) -> str:
+    def _default(req: ChatRequest) -> "Script | str":
+        """Respuestas de demostración: simulan orquestador, trabajador y revisor sin red."""
+        tools = {t.name for t in req.tools}
         last = next((m.content for m in reversed(req.messages) if m.role == "user"), "")
+        answered = any(m.role == "tool" for m in req.messages)
+        if "create_tasks" in tools and not answered:
+            team = re.findall(r"^- @([a-z0-9_\-]+) — .*?\((worker|researcher)\)", req.system, re.M)
+            ids = [t[0] for t in team] or ["asistente"]
+            a1, a2 = ids[0], ids[1 % len(ids)]
+            goal = " ".join(last.split())[:80] or "la petición"
+            return Script(
+                text=f"Divido «{goal}» en tres tareas: dos en paralelo y una final que las une.",
+                tool_calls=[("create_tasks", {"tasks": [
+                    {"title": "Analizar requisitos", "assignee": a1, "depends_on": [],
+                     "description": f"Identifica qué hace falta para: {goal}.",
+                     "acceptance": "Lista de requisitos clara y priorizada."},
+                    {"title": "Preparar propuesta técnica", "assignee": a2, "depends_on": [],
+                     "description": "Propón una solución técnica concreta.",
+                     "acceptance": "Propuesta con pasos y riesgos."},
+                    {"title": "Unir y documentar", "assignee": a1, "depends_on": [1, 2],
+                     "description": "Combina requisitos y propuesta en un documento final.",
+                     "acceptance": "Documento final coherente."}]})])
+        if "submit_result" in tools:
+            title = last.splitlines()[0].lstrip("# ") if last else "tarea"
+            fixed = " (corregido según la revisión)" if "pidió cambios" in last else ""
+            return Script(text="Trabajando en la tarea…", tool_calls=[(
+                "submit_result", {"summary": f"Entrega simulada de «{title}»{fixed}."})])
+        if "approve" in tools:
+            # Demuestra el ciclo de revisión: pide cambios una vez en la propuesta técnica.
+            if "Preparar propuesta técnica" in last and "Ciclo de revisión: 1 " in last:
+                return Script(text="Falta detalle.", tool_calls=[(
+                    "request_changes", {"notes": "Añade los riesgos principales y una estimación."})])
+            return Script(text="Cumple los criterios.", tool_calls=[("approve", {"notes": "OK"})])
+        if last.startswith("# Resumen del plan"):
+            return "Plan completado en modo demostración: el equipo ha terminado sus tareas."
         return (f"*(Respuesta simulada del proveedor de prueba)*\n\nHe recibido: «{last[:200]}». "
                 "Configura un proveedor real en **APIs** para hablar con un modelo de verdad.")
 

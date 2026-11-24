@@ -53,9 +53,15 @@ class MainWindowSmokeTest(TempHomeTestCase):
         skills.ensure_defaults()
         self.chat = ChatService(self.store, self.registry, self.bus, self.settings,
                                 agents=agents, skills=skills)
+        from vectoria.orchestration.approvals import Approvals
+        from vectoria.orchestration.orchestrator import Orchestrator
+        from vectoria.orchestration.taskboard import TaskBoard
+        self.orch = Orchestrator(self.chat, TaskBoard(self.store, self.bus),
+                                 Approvals(self.store, self.bus))
 
     def tearDown(self):
         qInstallMessageHandler(None)
+        self.orch.shutdown()
         self.chat.shutdown()
         self.store.close()
         super().tearDown()
@@ -64,7 +70,7 @@ class MainWindowSmokeTest(TempHomeTestCase):
         from vectoria.ui.main_window import MainWindow
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            win = MainWindow(self.store, self.settings, self.bus, self.registry, self.chat)
+            win = MainWindow(self.store, self.settings, self.bus, self.registry, self.chat, self.orch)
         win.show()
         _app.processEvents()
         return win
@@ -83,6 +89,7 @@ class MainWindowSmokeTest(TempHomeTestCase):
 
         # Enviar un mensaje: streaming con el proveedor de prueba y respuesta guardada.
         self.registry._instances["mock"].scripts.append("Respuesta **simulada** completa")
+        win.chat.target.agent.setCurrentIndex(win.chat.target.agent.findData("asistente"))
         win.input.editor.setPlainText("Hola equipo")
         win.input._submit()
         self.assertEqual(win.stack.currentWidget(), win.chat)
@@ -121,6 +128,30 @@ class MainWindowSmokeTest(TempHomeTestCase):
         _app.processEvents()
         self.assertTrue(Settings().get("ui.sidebar_collapsed"))
         self.assertEqual(_qt_messages, [], _qt_messages)
+
+    def test_demo_through_ui(self):
+        win = self._window()
+        win.on_send("/demo crea un juego")
+        self._pump(lambda: bool(self.orch.approvals.pending()))
+        pending = self.orch.approvals.pending()
+        self.assertEqual(len(win.right.approvals_box.findChildren(type(win.right.badge))) > 0, True)
+        win.decide_approval(pending[0]["id"], True)
+        self.assertIs(win.stack.currentWidget(), win.tasks_view)
+        self._pump(lambda: all(t.status == "approved" for t in self.orch.board.recent())
+                   and not self.orch.running(), 20)
+        self._pump(lambda: False, 0.5)
+        done_col = win.tasks_view.counts[3].text()
+        self.assertEqual(done_col, "3")
+        win.close()
+        self.assertEqual(_qt_messages, [], _qt_messages)
+
+    def _pump(self, cond, timeout=10.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline and not cond():
+            _app.processEvents()
+            time.sleep(0.01)
+        for _ in range(30):
+            _app.processEvents()
 
     def test_project_and_preview(self):
         proj = self.home / "proyecto"
