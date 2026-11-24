@@ -44,9 +44,15 @@ class MainWindowSmokeTest(TempHomeTestCase):
         from vectoria.chat import ChatService
         from vectoria.providers.registry import ProviderRegistry
         from vectoria.security.secrets import MemorySecretStore
+        from vectoria.agents.definition import AgentRepository
+        from vectoria.agents.skills import SkillRepository
         self.registry = ProviderRegistry(MemorySecretStore())
         self.registry._instances["mock"] = MockProvider(delay=0)
-        self.chat = ChatService(self.store, self.registry, self.bus, self.settings)
+        agents, skills = AgentRepository(), SkillRepository()
+        agents.ensure_defaults()
+        skills.ensure_defaults()
+        self.chat = ChatService(self.store, self.registry, self.bus, self.settings,
+                                agents=agents, skills=skills)
 
     def tearDown(self):
         qInstallMessageHandler(None)

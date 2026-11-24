@@ -59,7 +59,7 @@ class RightPanel(QFrame):
         clear_layout(self.team_box)
         box = self.team_box.layout()
         if not agents:
-            box.addWidget(label("Aún no hay agentes. Se configuran en la Fase 2.", "Dim", wrap=True))
+            box.addWidget(label("Aún no hay agentes. Créalos en «Agentes».", "Dim", wrap=True))
             return
         for a in agents:
             box.addWidget(AgentRow(a["name"], a.get("model", "—"), a.get("status", "idle"),

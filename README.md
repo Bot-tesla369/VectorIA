@@ -4,8 +4,8 @@ Plataforma **local** de orquestación multiagente para Linux (KDE Plasma 6). Var
 distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen, Ollama…) trabajan como un
 equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada.
 
-> **Estado:** Fase 1 — proveedores y chat 1:1 con streaming, cancelación y coste.
-> El orquestador y el equipo de agentes llegan en las fases 2–3.
+> **Estado:** beta · Fase 2 — agentes con `AGENT.md`, memoria persistente, skills y `@menciones`.
+> El orquestador y las tareas en paralelo llegan en la Fase 3.
 
 ## Requisitos
 
@@ -72,6 +72,22 @@ python3 main.py --check-secrets
 Lee las claves del llavero y busca su valor en `~/.config/vectoria`, `~/.local/share/vectoria`
 y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas, nunca claves.
 
+## Agentes, memoria y skills
+
+- Cada agente es `~/.config/vectoria/agents/<id>/AGENT.md` (frontmatter YAML + instrucciones).
+  En el primer arranque se instalan seis plantillas: asistente, orquestador, programador,
+  revisor, investigador y redactor. Un proyecto puede sobrescribirlas en `.vectoria/agents/`.
+- Edítalos en **Agentes** (pestañas *Formulario*, *Markdown* y *Memoria*). La validación es
+  estricta: herramientas desconocidas o permisos incoherentes bloquean el guardado.
+- Escribe `@id mensaje` para hablar con un agente concreto; sin `@` va al agente activo
+  (selector de arriba del chat, que también cambia su proveedor y modelo).
+- **Memoria**: `agents/<id>/memory/MEMORY.md` (índice) + un archivo por hecho. El agente usa
+  `remember` y `recall`; al contexto solo entra el índice.
+- **Skills**: `skills/<nombre>/SKILL.md` (formato Claude Code). Solo texto; el agente ve el
+  catálogo y carga el cuerpo con `use_skill`.
+- Beta: las herramientas de archivos, comandos y orquestación aparecen en el editor pero aún
+  no se ejecutan (fases 3–4); el agente recibe un aviso si intenta usarlas.
+
 ## Atajos
 
 | Atajo | Acción |
@@ -113,11 +129,12 @@ vectoria/
   providers/  clientes httpx (OpenAI-compatible, Anthropic, mock), SSE, reintentos, precios
   security/   llavero (KWallet), redacción de secretos
   ui/         tema, puente Qt, ventana principal, widgets y vistas
-  agents/ orchestration/ tools/ mcp/ plugins/   (fases 1–6)
+  agents/     AGENT.md, memoria, skills y ContextBuilder
+  orchestration/ tools/   @menciones y herramientas (memoria y skills; resto en fases 3–4)
 templates/  sandbox/  tests/  docs/adr/
 ```
 
 ### Fases
 
-0. Fundaciones ✅ · 1. Proveedores y chat ✅ · 2. Agentes, memoria y skills · 3. Orquestación ·
+0. Fundaciones ✅ · 1. Proveedores y chat ✅ · 2. Agentes, memoria y skills ✅ · 3. Orquestación ·
 4. Herramientas seguras y sandbox · 5. Oficina virtual · 6. Extras (dictado, MCP, plugins…)

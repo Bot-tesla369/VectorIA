@@ -1,9 +1,10 @@
 """Barra de entrada: texto multilínea, Enter envía, Shift+Enter salto de línea."""
 from __future__ import annotations
 
-from PyQt6.QtCore import QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QPlainTextEdit, QPushButton, QWidget
+from PyQt6.QtCore import QSize, QStringListModel, Qt, pyqtSignal
+from PyQt6.QtGui import QKeyEvent, QTextCursor
+from PyQt6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QPlainTextEdit, QPushButton,
+                             QWidget)
 
 from .common import button, icon
 
@@ -30,8 +31,62 @@ class Composer(QPlainTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.document().contentsChanged.connect(self._fit_height)
         self._fit_height()
+        # Autocompletado de @agentes y /comandos.
+        self._agents: list[str] = []
+        self._model = QStringListModel(self)
+        self.completer = QCompleter(self._model, self)
+        self.completer.setWidget(self)
+        self.completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.completer.activated.connect(self._insert_completion)
+
+    def set_agents(self, agent_ids: list[str]) -> None:
+        self._agents = list(agent_ids)
+
+    def _current_word(self) -> str:
+        tc = self.textCursor()
+        text = tc.block().text()[:tc.positionInBlock()]
+        return text.split()[-1] if text and not text[-1].isspace() else ""
+
+    def _insert_completion(self, completion: str) -> None:
+        word = self._current_word()
+        tc = self.textCursor()
+        tc.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, len(word))
+        tc.insertText(completion + " ")
+        self.setTextCursor(tc)
+
+    def _update_completer(self) -> None:
+        word = self._current_word()
+        if word.startswith("@"):
+            items = [f"@{a}" for a in self._agents]
+        elif word.startswith("/") and word == self.toPlainText().strip():
+            items = list(SLASH_COMMANDS)
+        else:
+            self.completer.popup().hide()
+            return
+        self._model.setStringList(items)
+        self.completer.setCompletionPrefix(word)
+        if self.completer.completionCount() == 0 or \
+                (self.completer.completionCount() == 1 and self.completer.currentCompletion() == word):
+            self.completer.popup().hide()
+            return
+        rect = self.cursorRect()
+        rect.setWidth(220)
+        self.completer.complete(rect)
 
     def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802 (API de Qt)
+        popup = self.completer.popup()
+        if popup.isVisible() and e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter,
+                                             Qt.Key.Key_Tab, Qt.Key.Key_Escape):
+            if e.key() == Qt.Key.Key_Escape:
+                popup.hide()
+                return
+            idx = popup.currentIndex()
+            choice = idx.data() if idx.isValid() else self.completer.currentCompletion()
+            popup.hide()
+            if choice:
+                self._insert_completion(choice)
+            return
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                 self.insertPlainText("\n")
@@ -39,6 +94,8 @@ class Composer(QPlainTextEdit):
                 self.submitted.emit()
             return
         super().keyPressEvent(e)
+        if e.text() or e.key() == Qt.Key.Key_Backspace:
+            self._update_completer()
 
     def _fit_height(self) -> None:
         # En QPlainTextEdit la altura del documento se mide en líneas.

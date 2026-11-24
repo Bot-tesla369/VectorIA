@@ -10,7 +10,9 @@ from PyQt6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMen
                              QMessageBox, QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, events
+from ..agents.definition import AgentDef, AgentError
 from ..chat import BudgetExceeded, ChatService, ChatTarget
+from ..orchestration.router import route
 from ..config import Settings
 from ..events import Event, EventBus
 from ..providers.base import ProviderError
@@ -19,12 +21,14 @@ from ..providers.registry import ProviderRegistry
 from ..store import Store
 from . import theme as T
 from .bridge import QtBridge
+from .views.agents import AgentsView
 from .views.audit import AuditView
 from .views.chat import ChatView
 from .views.file_preview import FilePreviewView
 from .views.placeholder import PlaceholderView
 from .views.providers import ProvidersView
 from .views.settings import SettingsView
+from .views.skills import SkillsView
 from .widgets.command_palette import CommandPalette
 from .widgets.common import button, icon, label
 from .widgets.input_bar import SLASH_COMMANDS, InputBar
@@ -45,12 +49,6 @@ PLACEHOLDERS = {
               "Columnas **Pendiente · En curso · Revisión · Listo para integrar · Hecho**. Cada "
               "tarjeta abrirá su detalle con descripción, agente, herramientas usadas, diff y coste.",
               "Fase 3"),
-    "agents": ("Agentes", "Define tu equipo: rol, modelo, herramientas, permisos y presupuesto.",
-               "Cada agente es un `AGENT.md` con frontmatter YAML. El editor tendrá pestañas "
-               "**Formulario** y **Markdown** con validación estricta.", "Fase 2"),
-    "skills": ("Skills", "Instrucciones reutilizables, compatibles con Claude Code.",
-               "Carpetas `skills/<nombre>/SKILL.md`. Solo texto: nunca se ejecutan. Divulgación "
-               "progresiva con `use_skill`.", "Fase 2"),
     "plugins": ("Plugins", "Paquetes declarativos de agentes, skills y servidores MCP.",
                 "Un plugin es solo un paquete de archivos (`plugin.yaml`, `agents/`, `skills/`, "
                 "`mcp.json`). **Nunca** se importa código Python de un plugin.", "Fase 6"),
@@ -66,7 +64,8 @@ class MainWindow(QMainWindow):
         self.bus = bus
         self.registry = registry
         self.chat_service = chat
-        self.agent_status = "idle"
+        self.agent_status: dict[str, str] = {}
+        self.agents: dict[str, AgentDef] = {}
         self.bridge = QtBridge(bus, self)
         self.bridge.event.connect(self._on_event)
         self.current_view = "chat"
@@ -128,9 +127,13 @@ class MainWindow(QMainWindow):
         self.views: dict[str, QWidget] = {}
         self.chat = ChatView(registry)
         assert self.chat.target is not None
-        self.chat.target.load(settings.get("chat.provider", "mock"), settings.get("chat.model", ""))
-        self.chat.target.changed.connect(self._target_changed)
+        self.chat.target.agent_changed.connect(self._agent_changed)
+        self.chat.target.model_changed.connect(self._agent_model_changed)
         self._add_view("chat", self.chat)
+        self.agents_view = AgentsView(chat.agents, registry, chat.skills, store, chat.memory_for)
+        self.agents_view.agents_changed.connect(self.reload_agents)
+        self._add_view("agents", self.agents_view)
+        self._add_view("skills", SkillsView(chat.skills, store))
         self.providers_view = ProvidersView(registry, store)
         self.providers_view.providers_changed.connect(self._providers_changed)
         self._add_view("providers", self.providers_view)
@@ -158,8 +161,8 @@ class MainWindow(QMainWindow):
         self._setup_tray()
         self._restore_state()
         self.refresh_projects()
+        self.reload_agents()
         self.refresh_cost()
-        self.refresh_team()
         self.input.focus()
 
     # ----------------------------------------------------------------- vistas
@@ -245,6 +248,12 @@ class MainWindow(QMainWindow):
         self.settings.save()
         self.conversation_id = None
         self.refresh_projects()
+        self.reload_agents()
+
+    def _project_path(self) -> str | None:
+        pid = self.settings.get("last_project_id")
+        row = self.store.get_project(pid) if pid is not None else None
+        return row["path"] if row is not None else None
 
     def preview_file(self, path: str) -> None:
         self.preview.show_file(path)
@@ -263,38 +272,88 @@ class MainWindow(QMainWindow):
         self.chat.show_welcome()
         self.go("chat")
 
-    def _target_changed(self, provider: str, model: str) -> None:
-        self.settings.set("chat.provider", provider)
-        self.settings.set("chat.model", model)
+    # ---------------------------------------------------------------- agentes
+    def reload_agents(self) -> None:
+        project = self._project_path()
+        self.chat_service.agents.set_project(project)
+        self.chat_service.skills.set_project(project)
+        agents = self.chat_service.agents.list()
+        self.agents = {a.id: a for a in agents}
+        active = self.settings.get("chat.agent", "asistente")
+        if active not in self.agents and agents:
+            active = agents[0].id
+        assert self.chat.target is not None
+        self.chat.target.load(agents, active)
+        self.input.editor.set_agents(list(self.agents))
+        self.refresh_team()
+
+    def _agent_changed(self, agent_id: str) -> None:
+        self.settings.set("chat.agent", agent_id)
+
+    def _agent_model_changed(self, agent_id: str, provider: str, model: str) -> None:
+        """Selector rápido: guarda proveedor/modelo en el AGENT.md del agente."""
+        agent = self.agents.get(agent_id)
+        if agent is None:
+            return
+        agent.provider, agent.model = provider, model
+        try:
+            saved, _ = self.chat_service.agents.save(
+                agent, providers=[c.id for c in self.registry.all()])
+        except AgentError as e:
+            self.chat.add_message("error", "Agente", "\n".join(e.errors))
+            return
+        self.agents[agent_id] = saved
+        self.store.audit("usuario", "agent.model", agent_id, "ok", {"provider": provider,
+                                                                    "model": model})
         self.refresh_team()
 
     def _providers_changed(self) -> None:
-        assert self.chat.target is not None
-        self.chat.target.load(self.chat.target.current_provider() or
-                              self.settings.get("chat.provider", "mock"),
-                              self.chat.target.current_model())
-        self.refresh_team()
+        self.reload_agents()
 
     def _sensitivity(self) -> str:
         pid = self.settings.get("last_project_id")
         row = self.store.get_project(pid) if pid is not None else None
         return row["sensitivity"] if row is not None else "normal"
 
-    def current_target(self) -> ChatTarget:
+    def active_agent(self) -> AgentDef | None:
         assert self.chat.target is not None
-        return ChatTarget(self.chat.target.current_provider(), self.chat.target.current_model(),
-                          max_tokens=int(self.settings.get("chat.max_tokens", 8192)))
+        return self.agents.get(self.chat.target.current_agent())
+
+    def current_target(self, agent: AgentDef | None = None) -> ChatTarget | None:
+        agent = agent or self.active_agent()
+        if agent is None:
+            return None
+        return self.chat_service.target_for(agent, self._project_path())
+
+    def _agent_name(self, agent_id: str | None) -> tuple[str, str]:
+        a = self.agents.get(agent_id or "")
+        return (a.name, a.color) if a else ((agent_id or "Agente"), T.ACCENT)
 
     def on_send(self, text: str) -> None:
         self.go("chat")
         if text.startswith("/"):
             self.run_slash(text)
             return
+        r = route(text, list(self.agents))
+        if r.unknown:
+            self.chat.add_message("error", "No enviado",
+                                  f"No hay ningún agente «@{r.unknown}». Disponibles: "
+                                  + ", ".join(f"@{a}" for a in self.agents))
+            return
+        agent = self.agents.get(r.agent_id) if r.agent_id else self.active_agent()
+        if agent is None:
+            self.chat.add_message("error", "No enviado", "No hay agentes configurados.")
+            return
+        if not r.text:
+            self.chat.add_message("error", "No enviado", "Escribe algo después de la mención.")
+            return
         conv = self._ensure_conversation()
-        target = self.current_target()
-        self.chat.add_message("user", "Tú", text)
-        self.bus.emit(events.USER_MESSAGE, text=text, conversation_id=conv)
-        self._dispatch(conv, text, target)
+        target = self.current_target(agent)
+        assert target is not None
+        shown = text if r.agent_id else f"→ @{agent.id}  {text}"
+        self.chat.add_message("user", "Tú", shown)
+        self.bus.emit(events.USER_MESSAGE, text=r.text, conversation_id=conv, to=agent.id)
+        self._dispatch(conv, r.text, target)
 
     def _dispatch(self, conv: int, text: str, target: ChatTarget) -> None:
         try:
@@ -302,11 +361,12 @@ class MainWindow(QMainWindow):
         except BudgetExceeded as e:
             answer = QMessageBox.question(
                 self, "Presupuesto agotado",
-                f"{e.detail}.\n\n¿Quieres superar el presupuesto de hoy para este proveedor?",
+                f"{e.detail}.\n\n¿Quieres superar el presupuesto de hoy?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)
             if answer == QMessageBox.StandardButton.Yes:
-                self.chat_service.approve_budget_override(target.provider_id)
+                self.chat_service.approve_budget_override(
+                    f"agent:{target.agent_id}" if e.is_agent else target.provider_id)
                 self._dispatch(conv, text, target)
             else:
                 self.chat.add_message("error", "Presupuesto", e.user_message())
@@ -329,9 +389,10 @@ class MainWindow(QMainWindow):
                       f"{r['i']}→{r['o']} tokens, {format_cost(r['c'])}" for r in rows]
             self.chat.add_message("system", "Coste", "\n".join(lines))
         elif cmd == "/equipo":
-            t = self.current_target()
-            self.chat.add_message("system", "Equipo", f"**Asistente** · `{t.provider_id}/{t.model}` "
-                                  f"· {self.agent_status}. El resto del equipo llega en la Fase 2.")
+            lines = [f"- **{a.name}** `@{a.id}` · {a.role} · `{a.provider}/{a.model or '—'}` · "
+                     f"{T.STATUS_NAMES.get(self.agent_status.get(a.id, 'idle'))}"
+                     for a in self.agents.values()]
+            self.chat.add_message("system", "Equipo", "\n".join(lines) or "Sin agentes.")
         elif cmd in SLASH_COMMANDS:
             self.chat.add_message("system", "VectorIA", f"`{cmd}` estará disponible en una fase posterior.")
         else:
@@ -345,16 +406,21 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- eventos
     def _on_event(self, ev: Event) -> None:
         p = ev.payload
+        name, color = self._agent_name(ev.agent_id)
         if ev.type == events.AGENT_TOKEN:
-            self.chat.append_token(p["request_id"], "Asistente", p.get("text", ""), T.ACCENT)
+            self.chat.append_token(p["request_id"], name, p.get("text", ""), color)
         elif ev.type == events.AGENT_STATUS:
-            self.agent_status = p.get("status", "idle")
-            if self.agent_status == "thinking":
+            status = p.get("status", "idle")
+            self.agent_status[ev.agent_id or ""] = status
+            if status == "thinking":
                 if p.get("detail") == "razonando":
-                    self.chat.set_thinking(p["request_id"], "Asistente", T.ACCENT)
+                    self.chat.set_thinking(p["request_id"], name, color)
                 else:
-                    self.chat.start_stream(p["request_id"], "Asistente", T.ACCENT)
+                    self.chat.start_stream(p["request_id"], name, color)
             self.refresh_team()
+        elif ev.type == events.TOOL_RESULT:
+            self.chat.add_tool_line(f"{name}: {p.get('tool')} {p.get('args', '')}",
+                                    bool(p.get("ok")), p.get("request_id"))
         elif ev.type == events.AGENT_MESSAGE:
             kind = p.get("kind")
             if kind == "notice":
@@ -367,8 +433,8 @@ class MainWindow(QMainWindow):
                            f"tokens · {format_cost(p.get('cost_usd'))}")
             if kind == "cancelled":
                 footer += " · ⏹ cancelado"
-            self.chat.finish_stream(p["request_id"], "Asistente", p.get("text", ""), footer,
-                                    T.ACCENT, error=p.get("error") if kind == "error" else None)
+            self.chat.finish_stream(p["request_id"], name, p.get("text", ""), footer,
+                                    color, error=p.get("error") if kind == "error" else None)
         elif ev.type == events.COST_UPDATED:
             self.refresh_cost()
             self.refresh_team()
@@ -379,10 +445,10 @@ class MainWindow(QMainWindow):
             self.chat.add_message("system", "VectorIA", "⏹ Se ha pedido detener a todos los agentes.")
 
     def refresh_team(self) -> None:
-        t = self.current_target()
-        self.right.set_team([{"name": "Asistente", "model": f"{t.provider_id}/{t.model}",
-                              "status": self.agent_status,
-                              "cost": self.store.cost_today(agent_id="asistente")}])
+        self.right.set_team([
+            {"name": a.name, "model": f"{a.provider}/{a.model or '—'}",
+             "status": self.agent_status.get(a.id, "idle"),
+             "cost": self.store.cost_today(agent_id=a.id)} for a in self.agents.values()])
 
     @staticmethod
     def _midnight() -> float:

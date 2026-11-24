@@ -101,4 +101,6 @@ def clear_layout(widget: QWidget) -> None:
         item = lay.takeAt(0)
         w = item.widget()
         if w is not None:
+            w.hide()
+            w.setParent(None)
             w.deleteLater()

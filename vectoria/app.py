@@ -91,7 +91,13 @@ def main(argv: list[str] | None = None) -> int:
     if not ok:
         log.warning("Llavero no disponible: %s. No se guardarán claves.", msg)
     registry = ProviderRegistry(secrets)
-    chat = ChatService(store, registry, bus, settings,
+    from .agents.definition import AgentRepository
+    from .agents.skills import SkillRepository
+    agents, skills = AgentRepository(), SkillRepository()
+    created = agents.ensure_defaults() + skills.ensure_defaults()
+    if created:
+        log.info("Plantillas iniciales instaladas (%d)", created)
+    chat = ChatService(store, registry, bus, settings, agents=agents, skills=skills,
                        max_workers=int(settings.get("orchestration.max_parallel_agents", 3)))
 
     win = MainWindow(store, settings, bus, registry, chat)

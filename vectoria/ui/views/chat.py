@@ -77,9 +77,10 @@ class MessageBubble(QFrame):
 
 
 class TargetBar(QFrame):
-    """Selector rápido del agente activo: proveedor y modelo."""
+    """Selector rápido: agente activo y su proveedor/modelo (se guarda en su AGENT.md)."""
 
-    changed = pyqtSignal(str, str)  # proveedor, modelo
+    agent_changed = pyqtSignal(str)
+    model_changed = pyqtSignal(str, str, str)  # agente, proveedor, modelo
 
     def __init__(self, registry: ProviderRegistry, parent: QWidget | None = None):
         super().__init__(parent)
@@ -87,10 +88,13 @@ class TargetBar(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(28, 10, 28, 4)
         lay.setSpacing(8)
-        self.agent = label("● Asistente", "H3")
-        self.agent.setStyleSheet(f"color: {T.ACCENT};")
+        self.dot = label("●", "H3")
+        lay.addWidget(self.dot)
+        self.agent = QComboBox()
+        self.agent.setMinimumWidth(170)
+        self.agent.currentIndexChanged.connect(self._agent_changed)
         lay.addWidget(self.agent)
-        lay.addWidget(label("1:1 ·", "Dim"))
+        lay.addWidget(label("·", "Dim"))
         self.provider = QComboBox()
         self.provider.setMinimumWidth(190)
         self.provider.currentIndexChanged.connect(self._provider_changed)
@@ -98,14 +102,29 @@ class TargetBar(QFrame):
         self.model = QComboBox()
         self.model.setEditable(True)
         self.model.setMinimumWidth(240)
-        self.model.currentTextChanged.connect(self._emit)
+        self.model.lineEdit().editingFinished.connect(self._emit_model)
+        self.model.activated.connect(lambda _i: self._emit_model())
         lay.addWidget(self.model)
         self.hint = label("", "Dim")
         lay.addWidget(self.hint)
         lay.addStretch()
         self._loading = False
+        self._agents: dict[str, object] = {}
 
-    def load(self, provider_id: str, model: str) -> None:
+    def load(self, agents: list, active: str) -> None:
+        """``agents``: lista de ``AgentDef``."""
+        self._loading = True
+        self._agents = {a.id: a for a in agents}
+        self.agent.clear()
+        for a in agents:
+            self.agent.addItem(f"{a.name}  (@{a.id})", a.id)
+        idx = self.agent.findData(active)
+        self.agent.setCurrentIndex(max(0, idx))
+        self._loading = False
+        self._show_agent()
+
+    def _show_agent(self) -> None:
+        a = self._agents.get(self.current_agent())
         self._loading = True
         self.provider.clear()
         for cfg in self.registry.all():
@@ -113,9 +132,11 @@ class TargetBar(QFrame):
                 continue
             suffix = "" if self.registry.has_key(cfg.id) else "  (sin clave)"
             self.provider.addItem(f"{cfg.name}{suffix}", cfg.id)
-        idx = self.provider.findData(provider_id)
-        self.provider.setCurrentIndex(max(0, idx))
-        self._fill_models(model if idx >= 0 else "")
+        if a is not None:
+            self.dot.setStyleSheet(f"color: {a.color};")
+            idx = self.provider.findData(a.provider)
+            self.provider.setCurrentIndex(max(0, idx))
+            self._fill_models(a.model)
         self._loading = False
         self._update_hint()
 
@@ -130,26 +151,38 @@ class TargetBar(QFrame):
             self.model.setCurrentText(model or cfg.default_model)
         self.model.blockSignals(False)
 
+    def _agent_changed(self) -> None:
+        if self._loading:
+            return
+        self._show_agent()
+        self.agent_changed.emit(self.current_agent())
+
     def _provider_changed(self) -> None:
         if self._loading:
             return
         self._fill_models("")
-        self._emit()
+        self._emit_model()
+
+    def _emit_model(self) -> None:
+        if self._loading:
+            return
+        a = self._agents.get(self.current_agent())
+        if a is None:
+            return
+        self._update_hint()
+        if (a.provider, a.model) != (self.current_provider(), self.current_model()):
+            self.model_changed.emit(a.id, self.current_provider(), self.current_model())
 
     def _update_hint(self) -> None:
         cfg = self.registry.get(self.provider.currentData() or "")
         if cfg is None:
             self.hint.setText("")
             return
-        region = f"región {cfg.region}"
-        self.hint.setText(region if cfg.region != "CN" else "⚠ región CN")
+        self.hint.setText(f"región {cfg.region}" if cfg.region != "CN" else "⚠ región CN")
         self.hint.setStyleSheet(f"color: {T.AMBER};" if cfg.region == "CN" else "")
 
-    def _emit(self, *_: object) -> None:
-        if self._loading:
-            return
-        self._update_hint()
-        self.changed.emit(self.current_provider(), self.current_model())
+    def current_agent(self) -> str:
+        return self.agent.currentData() or ""
 
     def current_provider(self) -> str:
         return self.provider.currentData() or ""
@@ -191,8 +224,9 @@ class ChatView(QWidget):
     def show_welcome(self) -> None:
         self.add_message(
             "system", "VectorIA",
-            "**Bienvenido.** Ahora mismo hablas 1:1 con el **Asistente**; elige arriba el "
-            "proveedor y el modelo. El orquestador y el equipo llegan en las fases 2–3.\n\n"
+            "**Bienvenido.** Elige arriba el agente activo y su modelo, o escribe `@id` al "
+            "principio del mensaje para hablar con otro agente. El orquestador llega en la "
+            "Fase 3.\n\n"
             "- Configura tus claves en **APIs** (se guardan en KWallet).\n"
             "- `/detener` o `Ctrl+.` cancela la respuesta en curso; `/coste` muestra el gasto.\n"
             "- `Ctrl+K` abre la paleta de comandos; `Ctrl+1/2/3` cambia de vista.")
@@ -254,6 +288,20 @@ class ChatView(QWidget):
                 bubble.setVisible(False)
         if error:
             self.add_message("error", "Error", error)
+
+    def add_tool_line(self, text: str, ok: bool, request_id: str | None = None) -> None:
+        """Llamada a herramienta plegada en una línea («🔧 remember … ✓»).
+
+        Se coloca justo antes de la burbuja en curso de esa petición.
+        """
+        sb = self.scroll.verticalScrollBar()
+        self._stick = sb.value() >= sb.maximum() - 24
+        lb = label(f"🔧 {text} {'✓' if ok else '✗'}", "Dim")
+        lb.setTextFormat(Qt.TextFormat.PlainText)
+        lb.setContentsMargins(14, 0, 0, 0)
+        bubble = self.streams.get(request_id or "")
+        idx = self.inner_lay.indexOf(bubble) if bubble is not None else -1
+        self.inner_lay.insertWidget(idx if idx >= 0 else self.inner_lay.count() - 1, lb)
 
     def clear(self) -> None:
         self.streams.clear()
