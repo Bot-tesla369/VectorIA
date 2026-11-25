@@ -40,7 +40,7 @@ class FakeSandbox:
     def status(self):
         return (True, "ok") if self.ok else (False, "Falta la imagen")
 
-    def run(self, command, workdir, network=False, timeout=None):
+    def run(self, command, workdir, network=False, timeout=None, cancel=None):
         self.calls.append((command, Path(workdir), network))
         return CommandResult(self.code, self.output)
 

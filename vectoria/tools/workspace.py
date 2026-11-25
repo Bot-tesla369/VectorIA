@@ -47,7 +47,8 @@ class Workspace:
                  worktrees: Worktrees | None = None, task_id: int | None = None,
                  sandbox: Sandbox | None = None, allowed_commands: list[str] | None = None,
                  network_allowed: bool = False, ask: AskFn | None = None,
-                 audit: AuditFn | None = None, project_key: str = ""):
+                 audit: AuditFn | None = None, project_key: str = "",
+                 cancel: threading.Event | None = None):
         self.read_jail = PathJail(read_root) if read_root else None
         self.write_jail = PathJail(write_root) if write_root else None
         self.worktrees = worktrees
@@ -58,6 +59,7 @@ class Workspace:
         self.ask = ask
         self.audit = audit or (lambda *_: None)
         self.project_key = project_key
+        self.cancel = cancel
 
     # ------------------------------------------------------------------ util
     def _jail(self, write: bool) -> PathJail:
@@ -244,7 +246,7 @@ class Workspace:
                 with _kinds_lock:
                     _approved_kinds[self.project_key].add(kind)
         try:
-            res = self.sandbox.run(command, workdir, network=network)
+            res = self.sandbox.run(command, workdir, network=network, cancel=self.cancel)
         except RuntimeError as e:
             return False, str(e)
         self.audit("command.run", command[:200], f"exit {res.exit_code}")

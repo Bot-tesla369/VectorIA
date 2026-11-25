@@ -365,7 +365,7 @@ class Orchestrator:
             sandbox=self.sandbox if write else None,
             allowed_commands=[*agent.permissions.allowed_commands, *pcfg.allowed_commands],
             network_allowed=agent.permissions.network, ask=ask, audit=audit,
-            project_key=project or "")
+            project_key=project or "", cancel=cancel)
 
     def _target(self, agent: AgentDef, task: Task, handlers: dict[str, Any],
                 terminal: tuple[str, ...], workspace: Workspace | None = None) -> ChatTarget:
@@ -493,7 +493,7 @@ class Orchestrator:
                 diff = wts.diff(task_id)
             except GitError as e:
                 diff = f"(no se pudo preparar el diff: {e})"
-            tests = self._run_tests(task)
+            tests = self._run_tests(task, cancel)
             if tests:
                 result += f"\n\n### Tests en el sandbox\n```\n{tests[-3000:]}\n```"
         task = self.board.update(task_id, status="review", result=result,
@@ -563,11 +563,11 @@ class Orchestrator:
         self.board.update(task_id, status="changes_requested", review_cycles=cycles,
                           review_notes=verdict["notes"], cost_usd=cost)
 
-    def _run_tests(self, task: Task) -> str:
+    def _run_tests(self, task: Task, cancel: threading.Event) -> str:
         """Ejecuta ``test_command`` del proyecto en el sandbox sin red (si está configurado)."""
         project = self._project_path(task)
         cmd = load_project_config(project).test_command
-        if not cmd or not task.worktree:
+        if not cmd or not task.worktree or cancel.is_set():
             return ""
         if self.sandbox is None:
             return "(tests no ejecutados: sandbox no configurado)"
@@ -575,7 +575,7 @@ class Orchestrator:
         if not ok:
             return f"(tests no ejecutados: {msg})"
         try:
-            res = self.sandbox.run(cmd, Path(task.worktree))
+            res = self.sandbox.run(cmd, Path(task.worktree), cancel=cancel)
         except RuntimeError as e:
             return f"(tests no ejecutados: {e})"
         self.store.audit("sandbox", "tests.run", f"#{task.id} {cmd}", f"exit {res.exit_code}")
