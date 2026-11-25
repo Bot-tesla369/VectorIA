@@ -66,6 +66,7 @@ class ChatTarget:
     project_path: str | None = None
     # Mínimo exigido por quien crea el destino; la del proyecto se suma en cada envío.
     sensitivity: str = "normal"
+    fallback: list[str] = field(default_factory=list)   # «proveedor/modelo», en orden
     terminal_tools: tuple[str, ...] = ()
     extra_context: list[str] = field(default_factory=list)
 
@@ -94,7 +95,8 @@ class ChatService:
             self.skills, window_tokens=int(settings.get("context.window_tokens", 128_000) or 128_000),
             compact_ratio=float(settings.get("context.compact_ratio", 0.7)),
             chars_per_token=int(settings.get("context.chars_per_token", 4)))
-        self.runtime = AgentRuntime(store, registry, bus, settings, self.enforce_policy)
+        self.runtime = AgentRuntime(store, registry, bus, settings, self.enforce_policy,
+                                    self.preflight)
         self.pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="vectoria-chat")
         self._cancels: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
@@ -149,7 +151,7 @@ class ChatService:
             executor=ToolExecutor(agent, memory, self.skills, handlers),
             budget_daily_usd=agent.budget_daily_usd, color=agent.color,
             project_path=project_path, terminal_tools=terminal,
-            extra_context=list(extra_context or []))
+            extra_context=list(extra_context or []), fallback=list(agent.fallback))
 
     # ---------------------------------------------------------------- política
     def effective_sensitivity(self, target: ChatTarget, declared: str = "normal") -> str:
@@ -296,16 +298,19 @@ class ChatService:
                 self._cancels.pop(request_id, None)
 
         total, total_cost, final_text = res.usage, res.cost_usd, res.text
-        meta = dict(meta_base, usage=asdict(total), cost_usd=total_cost,
+        # Puede haber respondido un proveedor de reserva.
+        cfg = self.registry.get(res.provider_id) or cfg
+        model = res.model or target.model
+        meta = dict(meta_base, provider=cfg.id, model=model, usage=asdict(total), cost_usd=total_cost,
                     stop_reason=res.stop_reason, raw=res.raw, iterations=res.iterations)
         msg_id = self.store.add_message(conversation_id, "agent", final_text, agent_id=agent,
                                         meta=meta)
-        self.store.audit(agent, "chat", f"{cfg.id}/{target.model}", "ok",
+        self.store.audit(agent, "chat", f"{cfg.id}/{model}", "ok",
                          {"in": total.input_tokens, "out": total.output_tokens,
                           "cost": total_cost, "iter": res.iterations,
                           "ms": int((time.monotonic() - t0) * 1000)})
         self.bus.emit(E.AGENT_MESSAGE, agent_id=agent, request_id=request_id, kind="final",
-                      text=final_text, message_id=msg_id, provider=cfg.id, model=target.model,
+                      text=final_text, message_id=msg_id, provider=cfg.id, model=model,
                       usage=asdict(total), cost_usd=total_cost, stop_reason=res.stop_reason)
         self.bus.emit(E.COST_UPDATED, agent_id=agent, provider=cfg.id, cost_usd=total_cost)
         self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="idle", request_id=request_id)

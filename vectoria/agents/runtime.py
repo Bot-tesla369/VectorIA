@@ -8,15 +8,15 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from .. import events as E
 from ..config import Settings
 from ..events import EventBus
-from ..providers.base import ChatMessage, ChatRequest, ProviderError, Usage
+from ..providers.base import ChatMessage, ChatRequest, Provider, ProviderError, Usage
 from ..providers.pricing import cost_usd
-from ..providers.registry import ProviderConfig, ProviderRegistry
+from ..providers.registry import ConfigError, ProviderConfig, ProviderRegistry
 from ..store import Store
 from ..tools.memory_tools import summarize_args
 from ..tools.registry import TOOLS
@@ -25,6 +25,11 @@ if TYPE_CHECKING:
     from ..chat import ChatTarget
 
 log = logging.getLogger("vectoria.runtime")
+
+# Fallos del proveedor que justifican probar el siguiente. Nunca: cancelación, política,
+# presupuesto, rechazo del modelo ni una petición mal formada.
+FALLBACK_KINDS = frozenset({"auth", "rate_limit", "quota", "not_found", "server", "network",
+                            "timeout", "config"})
 
 
 @dataclass
@@ -37,14 +42,22 @@ class RunResult:
     raw: Any = None
     reasoning: str = ""
     terminal: tuple[str, dict[str, Any]] | None = None   # herramienta que cerró el turno
+    provider_id: str = ""                                # quién respondió de verdad
+    model: str = ""
 
 
 class AgentRuntime:
     def __init__(self, store: Store, registry: ProviderRegistry, bus: EventBus,
                  settings: Settings,
-                 guard: Callable[["ChatTarget", ProviderConfig], None]):
-        """``guard`` se llama antes de **cada** petición y lanza si no se puede enviar."""
+                 guard: Callable[["ChatTarget", ProviderConfig], None],
+                 admit: Callable[["ChatTarget"], None]):
+        """``guard`` se llama antes de **cada** petición y lanza si no se puede enviar.
+
+        ``admit`` hace las comprobaciones completas (clave, política, presupuesto) antes de
+        pasar a un proveedor de reserva.
+        """
         self.guard = guard
+        self.admit = admit
         self.store = store
         self.registry = registry
         self.bus = bus
@@ -63,6 +76,8 @@ class AgentRuntime:
         if cfg is None:
             raise ProviderError("config", f"proveedor «{target.provider_id}» desconocido")
         provider = self.registry.create(cfg.id)
+        current = target                      # cambia si se pasa a un proveedor de reserva
+        reserves = list(target.fallback)
         partial = partial if partial is not None else []
         max_iter = int(self.settings.get("limits.max_tool_calls_per_task", 25))
         executor = target.executor
@@ -85,13 +100,26 @@ class AgentRuntime:
                               request_id=request_id, detail="razonando")
 
         while True:
+            req = ChatRequest(model=current.model, system=system, messages=list(messages),
+                              tools=specs, max_tokens=target.max_tokens,
+                              temperature=target.temperature)
+            self.guard(current, cfg)
+            emitted = len(partial)
+            try:
+                resp = provider.chat(req, on_token, cancel, on_reasoning)
+            except ProviderError as e:
+                # Con texto ya mostrado no se cambia: mezclaría dos respuestas.
+                if e.kind not in FALLBACK_KINDS or len(partial) != emitted or cancel.is_set():
+                    raise
+                switched = self._next_reserve(current, reserves, e, request_id, task_id)
+                if switched is None:
+                    raise
+                current, cfg, provider = switched
+                continue
             result.iterations += 1
-            req = ChatRequest(model=target.model, system=system, messages=list(messages), tools=specs,
-                              max_tokens=target.max_tokens, temperature=target.temperature)
-            self.guard(target, cfg)
-            resp = provider.chat(req, on_token, cancel, on_reasoning)
-            cost = cost_usd(cfg.price(target.model), resp.usage, cfg.cache_in_input)
-            self.store.record_usage(cfg.id, target.model, resp.usage.input_tokens,
+            result.provider_id, result.model = cfg.id, current.model
+            cost = cost_usd(cfg.price(current.model), resp.usage, cfg.cache_in_input)
+            self.store.record_usage(cfg.id, current.model, resp.usage.input_tokens,
                                     resp.usage.output_tokens, cost, agent_id=agent,
                                     task_id=task_id)
             for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"):
@@ -130,6 +158,30 @@ class AgentRuntime:
                            "responder. Sube `max_tokens` en el agente o desactiva el "
                            "razonamiento del modelo, p. ej. `reasoning_effort: none`.)*")
         return result
+
+    def _next_reserve(self, failed: "ChatTarget", reserves: list[str], error: ProviderError,
+                      request_id: str, task_id: int | None
+                      ) -> tuple["ChatTarget", ProviderConfig, Provider] | None:
+        """Primera reserva utilizable. Consume las descartadas de ``reserves``."""
+        while reserves:
+            pid, _, model = reserves.pop(0).partition("/")
+            candidate = replace(failed, provider_id=pid.strip(), model=model.strip())
+            try:
+                self.admit(candidate)
+                cfg = self.registry.get(candidate.provider_id)
+                assert cfg is not None
+                provider = self.registry.create(cfg.id)
+            except (ProviderError, ConfigError) as e:
+                log.info("Reserva %s/%s descartada: %s", pid, model, e)
+                continue
+            old, new = f"{failed.provider_id}/{failed.model}", f"{cfg.id}/{candidate.model}"
+            self.store.audit(failed.agent_id, "provider.fallback", f"{old} → {new}", error.kind)
+            self.bus.emit(E.AGENT_MESSAGE, agent_id=failed.agent_id, task_id=task_id,
+                          request_id=request_id, kind="notice", title="Proveedor de reserva",
+                          text=f"@{failed.agent_id}: «{old}» ha fallado "
+                               f"({error.user_message()}). Se usa «{new}».")
+            return candidate, cfg, provider
+        return None
 
     def _exec_tool(self, target: "ChatTarget", request_id: str, task_id: int | None, name: str,
                    args: dict[str, Any]) -> tuple[bool, str]:

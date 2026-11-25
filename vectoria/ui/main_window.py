@@ -493,7 +493,8 @@ class MainWindow(QMainWindow):
         elif ev.type == events.AGENT_MESSAGE:
             kind = p.get("kind")
             if kind == "notice":
-                self.chat.add_message("system", "Filtro de secretos", p.get("text", ""))
+                self.chat.add_message("system", p.get("title") or "Filtro de secretos",
+                                      p.get("text", ""))
                 return
             usage = p.get("usage") or {}
             footer = f"{p.get('provider', '')}/{p.get('model', '')}"

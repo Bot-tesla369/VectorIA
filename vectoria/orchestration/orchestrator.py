@@ -110,7 +110,8 @@ class Orchestrator:
     def _maybe_demo(self, agent: AgentDef, demo: bool) -> AgentDef:
         if not demo:
             return agent
-        return replace(agent, provider=DEMO_PROVIDER[0], model=DEMO_PROVIDER[1])
+        # Sin reservas: la demo nunca puede acabar en un proveedor real.
+        return replace(agent, provider=DEMO_PROVIDER[0], model=DEMO_PROVIDER[1], fallback=[])
 
     def is_demo(self, plan_id: str | None) -> bool:
         return bool(plan_id) and plan_id in self._demo_plans  # type: ignore[operator]
