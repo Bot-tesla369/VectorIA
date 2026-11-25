@@ -247,6 +247,12 @@ class Store:
         rows = self.query("SELECT * FROM projects WHERE id=?", (project_id,))
         return rows[0] if rows else None
 
+    def project_sensitivity(self, path: str) -> str | None:
+        """Sensibilidad guardada para una carpeta, o ``None`` si no está registrada."""
+        resolved = str(Path(path).expanduser().resolve())
+        rows = self.query("SELECT sensitivity FROM projects WHERE path=?", (resolved,))
+        return rows[0]["sensitivity"] if rows else None
+
     def list_projects(self) -> list[sqlite3.Row]:
         return self.query("SELECT * FROM projects ORDER BY name COLLATE NOCASE")
 

@@ -16,6 +16,18 @@ log = logging.getLogger("vectoria.policy")
 SHELL_META = re.compile(r"[;&|`$<>(){}\n\\]")
 
 
+PRIVATE = "privado"
+SENSITIVITIES = ("normal", PRIVATE)
+
+
+def strictest(*values: str | None) -> str:
+    """Combina sensibilidades: basta una que no sea «normal» para tratarlo como privado.
+
+    ``None`` significa «esta fuente no opina»; un valor desconocido cuenta como privado.
+    """
+    return PRIVATE if any(v is not None and v != "normal" for v in values) else "normal"
+
+
 @dataclass
 class ProjectConfig:
     sensitivity: str = "normal"
@@ -24,22 +36,39 @@ class ProjectConfig:
 
 
 def load_project_config(project_path: str | None) -> ProjectConfig:
-    """Lee ``<proyecto>/.vectoria/project.yaml`` (valores inválidos se ignoran)."""
+    """Lee ``<proyecto>/.vectoria/project.yaml``.
+
+    Si el archivo no existe se usan los valores por defecto. Si existe pero no se puede leer
+    o su ``sensitivity`` no es válida, el proyecto se trata como **privado**: un error de
+    metadatos nunca relaja la política. El resto de valores inválidos se ignoran.
+    """
     cfg = ProjectConfig()
     if not project_path:
         return cfg
     f = paths.project_meta_dir(project_path) / "project.yaml"
-    if not f.is_file():
-        return cfg
     try:
-        data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as e:
+        f.lstat()
+    except FileNotFoundError:
+        return cfg
+    except OSError as e:
+        log.warning("project.yaml inaccesible: %s", e)
+        return ProjectConfig(sensitivity=PRIVATE)
+    try:
+        data = yaml.safe_load(f.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError) as e:
         log.warning("project.yaml ilegible: %s", e)
+        return ProjectConfig(sensitivity=PRIVATE)
+    if data is None:                      # archivo vacío o solo comentarios
         return cfg
     if not isinstance(data, dict):
-        return cfg
-    if data.get("sensitivity") in ("normal", "privado"):
-        cfg.sensitivity = data["sensitivity"]
+        log.warning("project.yaml inválido: se esperaba un mapa")
+        return ProjectConfig(sensitivity=PRIVATE)
+    if "sensitivity" in data:
+        if data["sensitivity"] in SENSITIVITIES:
+            cfg.sensitivity = data["sensitivity"]
+        else:
+            log.warning("project.yaml: «sensitivity» inválida; se trata como privado")
+            cfg.sensitivity = PRIVATE
     cmds = data.get("allowed_commands") or []
     if isinstance(cmds, list):
         cfg.allowed_commands = [str(c).strip() for c in cmds if str(c).strip()]

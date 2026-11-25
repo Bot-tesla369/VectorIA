@@ -25,7 +25,7 @@ from ..agents.definition import AgentDef
 from ..chat import BudgetExceeded, ChatService, ChatTarget
 from ..providers.base import ChatMessage, ProviderError
 from ..providers.registry import ConfigError
-from ..security.policy import load_project_config
+from ..security.policy import PRIVATE, load_project_config
 from ..tools.git import GitError, Worktrees
 from ..tools.sandbox import Sandbox
 from ..tools.workspace import Workspace
@@ -167,8 +167,10 @@ class Orchestrator:
             tools = [t for t in tools if t not in ("create_tasks", "update_task")]
         agent = replace(agent, tools=tools)
         roster = _roster(self.agents(), self._readiness)
-        return self.chat.target_for(agent, project_path, handlers, terminal=PLANNING_TOOLS,
-                                    extra_context=[ORCHESTRATOR_GUIDE, roster])
+        target = self.chat.target_for(agent, project_path, handlers, terminal=PLANNING_TOOLS,
+                                      extra_context=[ORCHESTRATOR_GUIDE, roster])
+        target.sensitivity = self._sensitivity_floor(project_id)
+        return target
 
     def _message_handler(self, sender: str, conversation_id: int | None,
                          task_id: int | None) -> dict[str, Any]:
@@ -276,6 +278,12 @@ class Orchestrator:
         row = self.store.get_project(task.project_id) if task.project_id else None
         return row["path"] if row is not None else None
 
+    def _sensitivity_floor(self, project_id: int | None) -> str:
+        """Si la tarea es de un proyecto que ya no se encuentra, se trata como privada."""
+        if project_id is not None and self.store.get_project(project_id) is None:
+            return PRIVATE
+        return "normal"
+
     def worktrees_for(self, task: Task) -> Worktrees | None:
         path = self._project_path(task)
         return Worktrees(path) if path else None
@@ -365,7 +373,9 @@ class Orchestrator:
         handlers = {**handlers, **self._message_handler(agent.id, task.conversation_id, task.id)}
         if workspace is not None:
             handlers = {**workspace.handlers(agent.tools), **handlers}
-        return self.chat.target_for(agent, self._project_path(task), handlers, terminal)
+        target = self.chat.target_for(agent, self._project_path(task), handlers, terminal)
+        target.sensitivity = self._sensitivity_floor(task.project_id)
+        return target
 
     def _run_agent(self, target: ChatTarget, prompt: str, task: Task, cancel: threading.Event,
                    kind: str) -> tuple[str, tuple[str, dict[str, Any]] | None]:
@@ -612,8 +622,11 @@ class Orchestrator:
                     + "\n".join(f"- #{t.id} {t.title} — {STATUS_NAMES[t.status]}" for t in tasks))
         text = fallback
         if orch is not None:
-            target = self.chat.target_for(replace(self._maybe_demo(orch, self.is_demo(plan_id)),
-                                                  tools=[]))
+            # El resumen lleva resultados del proyecto: mismas reglas que las tareas.
+            target = self.chat.target_for(
+                replace(self._maybe_demo(orch, self.is_demo(plan_id)), tools=[]),
+                self._project_path(tasks[0]))
+            target.sensitivity = self._sensitivity_floor(tasks[0].project_id)
             prompt = ("# Resumen del plan\nEscribe para el usuario un resumen breve (máx. 8 "
                       "líneas) de lo conseguido y lo que falta.\n\n"
                       + wrap_untrusted(self.board.summary(plan_id, include_results=True), "plan"))

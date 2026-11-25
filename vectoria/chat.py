@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from . import events as E
@@ -24,7 +24,8 @@ from .agents.skills import SkillRepository
 from .config import Settings
 from .events import EventBus
 from .providers.base import ChatMessage, ProviderError
-from .providers.registry import ConfigError, ProviderRegistry
+from .providers.registry import ConfigError, ProviderConfig, ProviderRegistry
+from .security.policy import PRIVATE, load_project_config, strictest
 from .security.redact import redact_with_findings
 from .store import Store
 from .tools.memory_tools import ToolExecutor
@@ -63,13 +64,15 @@ class ChatTarget:
     budget_daily_usd: float | None = None
     color: str = "#ff1744"
     project_path: str | None = None
+    # Mínimo exigido por quien crea el destino; la del proyecto se suma en cada envío.
+    sensitivity: str = "normal"
     terminal_tools: tuple[str, ...] = ()
     extra_context: list[str] = field(default_factory=list)
 
 
 def check_region_policy(sensitivity: str, region: str, provider_name: str) -> None:
     """Un proyecto privado no puede enviar contexto a proveedores con región CN."""
-    if sensitivity == "privado" and region == "CN":
+    if sensitivity == PRIVATE and region == "CN":
         raise ProviderError(
             "policy",
             f"este proyecto es privado y «{provider_name}» procesa los datos en China. "
@@ -91,7 +94,7 @@ class ChatService:
             self.skills, window_tokens=int(settings.get("context.window_tokens", 128_000) or 128_000),
             compact_ratio=float(settings.get("context.compact_ratio", 0.7)),
             chars_per_token=int(settings.get("context.chars_per_token", 4)))
-        self.runtime = AgentRuntime(store, registry, bus, settings)
+        self.runtime = AgentRuntime(store, registry, bus, settings, self.enforce_policy)
         self.pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="vectoria-chat")
         self._cancels: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
@@ -148,6 +151,30 @@ class ChatService:
             project_path=project_path, terminal_tools=terminal,
             extra_context=list(extra_context or []))
 
+    # ---------------------------------------------------------------- política
+    def effective_sensitivity(self, target: ChatTarget, declared: str = "normal") -> str:
+        """La más restrictiva entre lo declarado, la base de datos y ``project.yaml``.
+
+        Se consulta en el momento: un proyecto que pasa a privado corta el siguiente envío.
+        """
+        values: list[str | None] = [declared, target.sensitivity]
+        if target.project_path:
+            values.append(self.store.project_sensitivity(target.project_path))
+            values.append(load_project_config(target.project_path).sensitivity)
+        return strictest(*values)
+
+    def enforce_policy(self, target: ChatTarget, cfg: ProviderConfig,
+                       declared: str = "normal") -> None:
+        """Bloquea (y audita) un envío que la política de región no permite."""
+        sensitivity = self.effective_sensitivity(target, declared)
+        try:
+            check_region_policy(sensitivity, cfg.region, cfg.name)
+        except ProviderError:
+            self.store.audit("router", "policy.block", f"{cfg.id}/{target.model}", "bloqueado",
+                             {"region": cfg.region, "sensitivity": sensitivity,
+                              "agent": target.agent_id})
+            raise
+
     # ------------------------------------------------------------------ envío
     def preflight(self, target: ChatTarget, sensitivity: str = "normal") -> None:
         """Comprobaciones síncronas antes de enviar. Lanza ``ProviderError``."""
@@ -160,13 +187,7 @@ class ChatService:
             raise ProviderError("config", f"elige un modelo para «{cfg.name}»")
         if cfg.needs_key and not self.registry.has_key(cfg.id):
             raise ProviderError("config", f"falta la clave de «{cfg.name}» (vista APIs)")
-        try:
-            check_region_policy(sensitivity, cfg.region, cfg.name)
-        except ProviderError:
-            self.store.audit("router", "policy.block", f"{cfg.id}/{target.model}", "bloqueado",
-                             {"region": cfg.region, "sensitivity": sensitivity,
-                              "agent": target.agent_id})
-            raise
+        self.enforce_policy(target, cfg, sensitivity)
         if cfg.budget_daily_usd is not None:
             spent = self.store.cost_today(provider=cfg.id)
             if spent >= cfg.budget_daily_usd and not self._overridden(cfg.id):
@@ -181,6 +202,8 @@ class ChatService:
              sensitivity: str = "normal") -> tuple[str, "Future[Any]"]:
         """Envía ``text`` y devuelve ``(request_id, future)``. Lanza errores de preflight."""
         self.preflight(target, sensitivity)
+        # Lo declarado acompaña al destino para que el bucle del agente también lo aplique.
+        target = replace(target, sensitivity=strictest(target.sensitivity, sensitivity))
         clean, kinds = redact_with_findings(text)
         if kinds:
             self.store.audit("filtro_secretos", "redact", f"{target.provider_id}/{target.model}",

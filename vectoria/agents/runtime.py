@@ -9,14 +9,14 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from .. import events as E
 from ..config import Settings
 from ..events import EventBus
 from ..providers.base import ChatMessage, ChatRequest, ProviderError, Usage
 from ..providers.pricing import cost_usd
-from ..providers.registry import ProviderRegistry
+from ..providers.registry import ProviderConfig, ProviderRegistry
 from ..store import Store
 from ..tools.memory_tools import summarize_args
 from ..tools.registry import TOOLS
@@ -41,7 +41,10 @@ class RunResult:
 
 class AgentRuntime:
     def __init__(self, store: Store, registry: ProviderRegistry, bus: EventBus,
-                 settings: Settings):
+                 settings: Settings,
+                 guard: Callable[["ChatTarget", ProviderConfig], None]):
+        """``guard`` se llama antes de **cada** petición y lanza si no se puede enviar."""
+        self.guard = guard
         self.store = store
         self.registry = registry
         self.bus = bus
@@ -85,6 +88,7 @@ class AgentRuntime:
             result.iterations += 1
             req = ChatRequest(model=target.model, system=system, messages=list(messages), tools=specs,
                               max_tokens=target.max_tokens, temperature=target.temperature)
+            self.guard(target, cfg)
             resp = provider.chat(req, on_token, cancel, on_reasoning)
             cost = cost_usd(cfg.price(target.model), resp.usage, cfg.cache_in_input)
             self.store.record_usage(cfg.id, target.model, resp.usage.input_tokens,

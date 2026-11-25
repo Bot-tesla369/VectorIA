@@ -100,6 +100,9 @@ class PolicyTest(TempHomeTestCase):
         self.assertEqual((cfg.sensitivity, cfg.allowed_commands, cfg.test_command),
                          ("privado", ["pytest"], "pytest -q"))
         f.write_text("sensitivity: raro\nallowed_commands: 5\n")
+        # Un valor no reconocido nunca relaja la política (T-017).
+        self.assertEqual(load_project_config(str(proj)).sensitivity, "privado")
+        f.write_text("# solo comentarios\n")
         self.assertEqual(load_project_config(str(proj)).sensitivity, "normal")
 
 
