@@ -59,8 +59,11 @@ Las carpetas se crean con permisos `0700` y la base de datos con `0600`.
   verifícalos. Sin precio, el coste se muestra como «sin precio».
 - En Ollama el modelo lleva etiqueta (p. ej. `qwen3.5:2b-q4_K_M`). Para desactivar el
   razonamiento de un modelo local, añade `reasoning_effort: none` a su `extra_body`.
-- Un proyecto **privado** nunca envía contexto a proveedores `CN`. Antes de cada envío se
-  redactan los secretos que aparezcan en tu mensaje.
+- Un proyecto **privado** nunca envía contexto a proveedores `CN`: se comprueba antes de
+  cada petición (chat, plan, tareas, revisión y resumen). Es privado si lo dice **Ajustes →
+  Proyecto** o `project.yaml`; si ese archivo no se puede leer o `sensitivity` no es
+  `normal` ni `privado`, también. El texto que envías en el chat pasa antes por el filtro de
+  secretos.
 - Presupuesto diario por proveedor: aviso al 80 % y aprobación para pasar del 100 %.
 
 ### Comprobar que ninguna clave se filtra
@@ -85,8 +88,13 @@ y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas,
   `remember` y `recall`; al contexto solo entra el índice.
 - **Skills**: `skills/<nombre>/SKILL.md` (formato Claude Code). Solo texto; el agente ve el
   catálogo y carga el cuerpo con `use_skill`.
-- Beta: las herramientas de archivos, comandos y orquestación aparecen en el editor pero aún
-  no se ejecutan (fases 3–4); el agente recibe un aviso si intenta usarlas.
+- **Herramientas**: en el chat 1:1, con un proyecto abierto, un agente puede leer
+  (`read_file`, `list_dir`, `search_text`). Escribir, ejecutar comandos, git y la entrega y
+  revisión solo funcionan dentro de las tareas del orquestador. `web_fetch` aún no existe.
+- **Reservas**: `fallback: [proveedor/modelo, …]` en el `AGENT.md` (pestaña *Markdown*). Si
+  el proveedor falla por clave, límite, saldo, modelo, servidor, red o tiempo antes de
+  responder, se prueba el siguiente. Cada reserva respeta la política de datos y el
+  presupuesto, y el chat avisa del cambio.
 
 ## Orquestación (Fase 3)
 
@@ -123,6 +131,9 @@ presupuestos (al agotarse, se pide aprobación).
 - **`.vectoria/project.yaml`** (Ajustes → Proyecto): `sensitivity`, `allowed_commands` y
   `test_command`, que se ejecuta en el sandbox antes de cada revisión; el revisor recibe el
   diff y la salida de los tests.
+- **Límites del sandbox**: la salida se acota mientras se captura (se conservan el principio
+  y el final, `sandbox.max_output_kb`); al agotarse el tiempo o detener la tarea se elimina
+  el contenedor.
 
 ## Oficina virtual (Fase 5)
 

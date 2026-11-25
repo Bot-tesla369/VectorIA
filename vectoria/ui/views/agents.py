@@ -18,7 +18,7 @@ from ...agents.memory import AgentMemory, AgentMemoryError
 from ...agents.skills import SkillRepository
 from ...providers.registry import ProviderRegistry
 from ...store import Store
-from ...tools.registry import IMPLEMENTED_PHASE, TOOLS
+from ...tools.registry import LAST_BUILT_PHASE, TOOLS, availability_note
 from .. import theme as T
 from ..widgets.common import button, dot_pixmap, label
 
@@ -174,12 +174,12 @@ class AgentForm(QWidget):
         self.max_tokens.setValue(mt if isinstance(mt, int) else 8192)
         b = data.get("budget_daily_usd")
         self.budget.setValue(float(b) if isinstance(b, (int, float)) else 0)
-        tool_items = [(n, ("" if t.phase <= IMPLEMENTED_PHASE else f"Disponible en la Fase {t.phase}. ")
-                       + t.description) for n, t in TOOLS.items()]
+        tool_items = [(n, f"{t.description} {availability_note(n)}".strip())
+                      for n, t in TOOLS.items()]
         _set_checked(self.tools, list(data.get("tools") or []), tool_items)
         for i in range(self.tools.count()):
             info = TOOLS.get(self.tools.item(i).data(Qt.ItemDataRole.UserRole))
-            if info and info.phase > IMPLEMENTED_PHASE:
+            if info and info.phase > LAST_BUILT_PHASE:
                 self.tools.item(i).setForeground(QColor(T.MUTED))
         perms = data.get("permissions") or {}
         self.network.setChecked(perms.get("network") is True)

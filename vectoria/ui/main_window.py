@@ -19,6 +19,7 @@ from ..events import Event, EventBus
 from ..providers.base import ProviderError
 from ..providers.pricing import format_cost
 from ..providers.registry import ProviderRegistry
+from ..tools.registry import CHAT_READ_TOOLS
 from ..store import Store
 from . import theme as T
 from .bridge import QtBridge
@@ -348,8 +349,7 @@ class MainWindow(QMainWindow):
             ws = Workspace(project, None, audit=lambda a, t, r, aid=agent.id:
                            self.store.audit(aid, a, t, r))
             # En el chat 1:1 solo hay lectura; escribir y ejecutar es cosa de las tareas.
-            handlers = ws.handlers([t for t in agent.tools
-                                    if t in ("read_file", "list_dir", "search_text")])
+            handlers = ws.handlers([t for t in agent.tools if t in CHAT_READ_TOOLS])
         return self.chat_service.target_for(agent, project, handlers)
 
     def _agent_name(self, agent_id: str | None) -> tuple[str, str]:

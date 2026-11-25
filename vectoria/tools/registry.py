@@ -88,6 +88,23 @@ KNOWN_TOOLS = frozenset(TOOLS)
 IMPLEMENTED_PHASE = 2
 
 
+# Únicas herramientas de archivos disponibles en el chat 1:1 (con un proyecto abierto).
+CHAT_READ_TOOLS = ("read_file", "list_dir", "search_text")
+LAST_BUILT_PHASE = 5
+
+
+def availability_note(name: str) -> str:
+    """Cuándo puede usar un agente la herramienta (texto para el editor de agentes)."""
+    info = TOOLS[name]
+    if info.phase > LAST_BUILT_PHASE:
+        return f"Disponible en la Fase {info.phase}."
+    if name in CHAT_READ_TOOLS:
+        return "En tareas y en el chat con un proyecto abierto."
+    if info.phase > IMPLEMENTED_PHASE:
+        return "Solo dentro del flujo del orquestador."
+    return ""
+
+
 def available_specs(names: list[str]) -> list[ToolSpec]:
     """Esquemas de las herramientas del agente que ya están implementadas."""
     return [TOOLS[n].spec() for n in names if n in TOOLS and TOOLS[n].phase <= IMPLEMENTED_PHASE]

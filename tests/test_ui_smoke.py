@@ -218,6 +218,12 @@ class MainWindowSmokeTest(TempHomeTestCase):
         win.sidebar.files_toggle.setChecked(True)
         _app.processEvents()
         self.assertTrue(win.sidebar.tree.isVisible())
+        # Chat 1:1 con proyecto: lectura sí; escribir y ejecutar, no.
+        agent = win.agents["programador"]
+        tools = win.current_target(agent).executor.available()
+        self.assertIn("read_file", tools)
+        for name in ("write_file", "apply_patch", "run_command", "git_commit"):
+            self.assertNotIn(name, tools)
         win.preview_file(str(proj / "a.py"))
         self.assertIn("print('hola')", win.preview.text.toPlainText())
         win.preview_file(str(proj / "bin.dat"))
