@@ -5,7 +5,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from ..agents.base_prompt import wrap_untrusted
+from ..agents.base_prompt import UNTRUSTED_CLOSE, wrap_untrusted
 from ..agents.definition import AgentDef
 from ..agents.memory import AgentMemory, AgentMemoryError
 from ..agents.skills import SkillRepository
@@ -14,6 +14,21 @@ from .registry import TOOLS, IMPLEMENTED_PHASE, validate_args
 log = logging.getLogger("vectoria.tools")
 
 MAX_RESULT_CHARS = 20_000
+TAIL_CHARS = 6_000      # al recortar se conserva el final (errores y resúmenes de tests)
+
+
+def truncate_result(text: str) -> str:
+    """Recorta por el centro sin perder la envoltura de datos no confiables."""
+    if len(text) <= MAX_RESULT_CHARS:
+        return text
+    head = text[:MAX_RESULT_CHARS - TAIL_CHARS]
+    tail = text[-TAIL_CHARS:]
+    cut = f"\n… (resultado truncado: se omiten {len(text) - len(head) - len(tail)} caracteres) …\n"
+    out = head + cut + tail
+    # El final recortado conserva el cierre original; se comprueba por si no lo hubiera.
+    if head.startswith("<datos_no_confiables") and not out.endswith(UNTRUSTED_CLOSE):
+        out += "\n" + UNTRUSTED_CLOSE
+    return out
 
 
 class ToolExecutor:
@@ -56,9 +71,7 @@ class ToolExecutor:
         except OSError as e:
             log.warning("Error de E/S en %s: %s", name, e)
             return False, f"Error de lectura/escritura: {e.strerror or e}"
-        if len(text) > MAX_RESULT_CHARS:
-            text = text[:MAX_RESULT_CHARS] + "\n… (resultado truncado)"
-        return ok, text
+        return ok, truncate_result(text)
 
     # ------------------------------------------------------------- herramientas
     def _remember(self, title: str, fact: str) -> tuple[bool, str]:
@@ -68,7 +81,8 @@ class ToolExecutor:
 
     def _recall(self, name: str) -> tuple[bool, str]:
         fact = self.memory.recall(name)
-        return True, f"{fact.title}\n\n{fact.body}"
+        # Lo escribió un agente, quizá a partir de contenido externo.
+        return True, wrap_untrusted(f"{fact.title}\n\n{fact.body}", f"memoria:{name}")
 
     def _use_skill(self, name: str) -> tuple[bool, str]:
         if name not in self.agent.skills:

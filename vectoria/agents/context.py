@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .. import paths
 from ..providers.base import ChatMessage
-from .base_prompt import BASE_SYSTEM
+from .base_prompt import BASE_SYSTEM, wrap_untrusted
 from .definition import AgentDef
 from .memory import AgentMemory
 from .skills import SkillRepository
@@ -52,7 +52,7 @@ class ContextBuilder:
         if any(t in agent.tools for t in ("remember", "recall")):
             idx = memory.index_text()
             parts.append("## Tu memoria\n" + (
-                f"{idx}\n\nUsa `recall(name)` para leer un recuerdo completo (name = nombre del "
+                f"{wrap_untrusted(idx, 'memoria')}\n\nUsa `recall(name)` para leer un recuerdo completo (name = nombre del "
                 "archivo sin .md) y `remember(title, fact)` para guardar hechos duraderos."
                 if idx else "Aún no tienes recuerdos. Usa `remember(title, fact)` para guardar "
                             "hechos duraderos (preferencias, decisiones, datos del proyecto)."))

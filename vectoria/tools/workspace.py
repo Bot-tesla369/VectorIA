@@ -77,7 +77,7 @@ class Workspace:
                 self.audit(f"jail.block.{action}", str(args.get("path", ""))[:200], e.reason)
                 return False, str(e)
             except GitError as e:
-                return False, f"git: {e}"
+                return False, wrap_untrusted(f"git: {e}", "error de git")
             except OSError as e:
                 return False, f"Error de archivos: {e.strerror or e}"
         return handler
@@ -123,7 +123,9 @@ class Workspace:
             if len(items) >= MAX_LIST:
                 items.append("… (lista truncada)")
                 break
-        return True, "\n".join(items) or "(carpeta vacía)"
+        if not items:
+            return True, "(carpeta vacía)"
+        return True, wrap_untrusted("\n".join(items), f"carpeta:{jail.rel(p)}")
 
     def search_text(self, query: str, path: str = ".") -> tuple[bool, str]:
         jail = self._jail(False)
@@ -190,7 +192,7 @@ class Workspace:
         try:
             git(jail.root, "apply", "--check", "--whitespace=nowarn", "-", input_=patch)
         except GitError as e:
-            return False, f"El parche no aplica: {e}"
+            return False, "El parche no aplica:\n" + wrap_untrusted(str(e), "error de git")
         git(jail.root, "apply", "--whitespace=nowarn", "-", input_=patch)
         self.audit("fs.patch", ", ".join(sorted(files))[:200], "ok")
         return True, f"Parche aplicado en: {', '.join(sorted(files))}."
@@ -202,11 +204,11 @@ class Workspace:
         return self.worktrees
 
     def git_status(self) -> tuple[bool, str]:
-        return True, self._need_wt().status(self.task_id or 0)
+        return True, wrap_untrusted(self._need_wt().status(self.task_id or 0), "git status")
 
     def git_diff(self) -> tuple[bool, str]:
         out = self._need_wt().working_diff(self.task_id or 0)
-        return True, out or "(sin cambios sin confirmar)"
+        return True, wrap_untrusted(out, "git diff") if out else "(sin cambios sin confirmar)"
 
     def git_commit(self, message: str) -> tuple[bool, str]:
         made = self._need_wt().commit_all(self.task_id or 0, message[:200])

@@ -383,7 +383,8 @@ class Orchestrator:
         self.chat.preflight(target)
         built = self.chat.context.build(target.executor.agent, target.executor.memory,  # type: ignore[union-attr]
                                         [ChatMessage("user", prompt)], target.project_path,
-                                        [f"## Plan actual\n{self.board.summary(task.plan_id or '')}"])
+                                        ["## Plan actual\n" + wrap_untrusted(
+                                            self.board.summary(task.plan_id or ""), "plan")])
         timeout = float(self.settings.get("limits.task_timeout_s", 1800))
         timer = threading.Timer(timeout, cancel.set)
         timer.daemon = True
