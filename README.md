@@ -4,8 +4,8 @@ Plataforma **local** de orquestación multiagente para Linux (KDE Plasma 6). Var
 distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen, Ollama…) trabajan como un
 equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada.
 
-> **Estado:** beta · agentes, APIs, skills, proyectos en carpetas y MCP. En construcción:
-> importar plugins desde GitHub.
+> **Estado:** beta · agentes, APIs, MCP, plugins declarativos y clientes CLI.
+> Claude Code y Codex: integración probada con procesos simulados; piloto real pendiente.
 
 ## Empezar con modelos locales
 
@@ -29,6 +29,49 @@ equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroni
 
 LM Studio, llama.cpp o vLLM: **APIs → Añadir proveedor** con su URL `http://localhost:…/v1`,
 región `LOCAL` y sin clave. Los modelos pequeños pueden fallar al usar herramientas.
+
+## Claude Code y Codex por terminal 🛠️
+
+Al reiniciar VectorIA se añaden `@claude` y `@chatgpt` sin sobrescribir agentes existentes.
+Los programas oficiales deben estar en `PATH` y tener sesión iniciada manualmente con tu plan.
+La comprobación local del 2026-11-26 encontró Claude Code 2.1.332 con Claude Pro y
+Codex 0.171.0-alpha.13.2 con sesión ChatGPT; no demuestra una respuesta real desde VectorIA.
+En **APIs**, `claude-cli` y `codex-cli` usan el modelo `default` y no necesitan claves.
+**Probar conexión** solo detecta el ejecutable; cada envío comprueba además el tipo de sesión.
+
+1. Pulsa **Hay cambios · Reiniciar** (`Ctrl+Shift+R`) o vuelve a abrir VectorIA.
+2. Abre tu carpeta y escribe `@claude explica este proyecto` o `@chatgpt explica este proyecto`.
+3. Mira los eventos en **Consola** (`Ctrl+4`); filtra por agente. `Ctrl+.` detiene los procesos.
+4. Para colaborar: `/cadena @claude @chatgpt crea un archivo de ejemplo y comprueba su contenido`.
+   También se reconoce `@claude crea un plan y valida lo que ejecute @chatgpt …`.
+5. En **Aprobaciones → Ver**, revisa el plan y sus criterios y apruébalo. Codex escribe en un
+   worktree, Claude revisa el diff y puede pedir cambios. Tras dos revisiones sin aprobar se
+   escala a Daniel. En **Tareas**, revisa el diff y pulsa **Integrar** para hacer el merge local.
+
+La cadena requiere un repo Git con un commit y los dos agentes con sus proveedores CLI.
+Las herramientas pasan por los permisos de VectorIA: chat de solo lectura, escrituras en el
+worktree y comandos en Podman. Sin imagen de sandbox puedes conversar y editar mediante
+herramientas, pero los comandos y las pruebas en contenedor quedan bloqueados. No se integra
+nada automáticamente. La oficina utiliza los eventos del mismo flujo.
+
+El proceso CLI se inicia en una carpeta temporal vacía, con herramientas nativas, hooks,
+plugins y MCP desactivados; recibe el contexto y pide herramientas a `AgentRuntime` mediante
+líneas JSON. La conversación continúa con el historial de VectorIA, sin `--resume` ni sesiones
+CLI persistentes. Esto vuelve a enviar contexto y consume cuota del plan. Se excluyen las
+claves API heredadas y se rechaza una sesión autenticada por API. No hay fallback automático
+tras un error CLI. Los límites del plan y la facturación de la cuenta siguen dependiendo del
+proveedor; VectorIA muestra el coste como **sin precio**, no como gratis.
+
+Límites por llamada: 300 s predeterminados (configurable entre 1 y 1800 en `providers.yaml`),
+2 MiB de entrada y 1 MiB de salida total; al excederlos se detiene. `max_tokens` del agente no
+fija el límite nativo del CLI. Consola conserva como máximo 1000 líneas en memoria, con
+secretos redactados; los eventos `cli.output` no se guardan en SQLite. Las respuestas y la
+auditoría habitual de herramientas sí siguen el almacenamiento normal de VectorIA.
+
+**Pendiente indispensable para darlo por validado:** una pregunta breve a cada CLI desde
+VectorIA y una cadena en un repo desechable, probando también `Ctrl+.` en KDE. Las pruebas
+simuladas y la interfaz offscreen han pasado; no sustituyen este piloto. Detalles en
+[`llm-wiki/PLAN-CLI.md`](llm-wiki/PLAN-CLI.md).
 
 ## MCP
 
@@ -197,14 +240,14 @@ oficina no consume CPU (medido: ~0,4 % con la vista abierta).
 | Atajo | Acción |
 |---|---|
 | `Enter` / `Shift+Enter` | Enviar / nueva línea |
-| `Ctrl+1` · `Ctrl+2` · `Ctrl+3` | Chat · Oficina · Tareas |
+| `Ctrl+1` · `Ctrl+2` · `Ctrl+3` · `Ctrl+4` | Chat · Oficina · Tareas · Consola |
 | `Ctrl+K` | Paleta de comandos |
 | `Ctrl+.` | Detener todo |
 | `Ctrl+N` | Nueva conversación |
 | `Ctrl+B` · `Ctrl+J` | Plegar barra lateral · panel del equipo |
 | `Ctrl+L` | Ir a la barra de mensajes |
 
-Comandos en la barra: `/plan`, `/detener`, `/equipo`, `/coste`, `/limpiar`.
+Comandos en la barra: `/cadena @claude @chatgpt <petición>`, `/plan`, `/detener`, `/equipo`, `/coste`, `/limpiar`.
 
 ## Seguridad (resumen)
 
