@@ -37,6 +37,7 @@ class MainWindowSmokeTest(TempHomeTestCase):
         from vectoria.ui import theme as T
         _app.setPalette(T.palette())
         _app.setStyleSheet(T.QSS)
+        self._windows = []
         _qt_messages.clear()
         qInstallMessageHandler(_handler)
         paths.ensure_dirs()
@@ -65,6 +66,9 @@ class MainWindowSmokeTest(TempHomeTestCase):
         self.chat.mcp = McpManager(self.registry.secrets, self.store)
 
     def tearDown(self):
+        for win in self._windows:
+            win.close()
+        _app.processEvents()
         qInstallMessageHandler(None)
         self.orch.shutdown()
         self.chat.shutdown()
@@ -76,6 +80,7 @@ class MainWindowSmokeTest(TempHomeTestCase):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             win = MainWindow(self.store, self.settings, self.bus, self.registry, self.chat, self.orch)
+        self._windows.append(win)
         win.show()
         _app.processEvents()
         return win
@@ -99,6 +104,10 @@ class MainWindowSmokeTest(TempHomeTestCase):
         view = win.mcp_view
         view.insert_example()
         view.save()
+        deadline = time.monotonic() + 5
+        while not view.isEnabled() and time.monotonic() < deadline:
+            _app.processEvents()
+            time.sleep(.01)
         self.assertEqual(view.status.text(), "✓ Guardado")
         self.assertEqual(view.selected(), "archivos")
         self.assertIn("sin activar", view.list.currentItem().text())

@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import (QHBoxLayout, QInputDialog, QLineEdit, QListWidget, 
                              QMessageBox, QPlainTextEdit, QVBoxLayout, QWidget)
 
 from ...mcp.manager import EXAMPLE, McpError, McpManager
-from ...security.secrets import SecretStoreError
 from ..widgets.common import button, label
 from ..worker import run_async
 
@@ -79,10 +78,18 @@ class McpView(QWidget):
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
     def save(self) -> None:
-        errors = self.manager.save_config(self.editor.toPlainText() or '{"mcpServers": {}}')
-        self.status.setText("✗ " + "\n✗ ".join(errors) if errors else "✓ Guardado")
-        if not errors:
-            self.refresh()
+        text = self.editor.toPlainText() or '{"mcpServers": {}}'
+        self.setEnabled(False)
+        def done(errors):
+            self.setEnabled(True)
+            self.status.setText("✗ " + "\n✗ ".join(errors) if errors else "✓ Guardado")
+            if not errors:
+                self.refresh()
+        run_async(lambda: self.manager.save_config(text), done, self.failure)
+
+    def failure(self, error):
+        self.setEnabled(True)
+        self.status.setText("Error: " + self.manager.safe_text(str(error)))
 
     def insert_example(self) -> None:
         if self.editor.toPlainText().strip():
@@ -99,11 +106,11 @@ class McpView(QWidget):
                                          QLineEdit.EchoMode.Password)
         if not ok or not value:
             return
-        try:
-            self.manager.set_secret(name.strip(), value)
+        self.setEnabled(False)
+        def done(_):
+            self.setEnabled(True)
             self.status.setText("✓ Guardado en el llavero")
-        except SecretStoreError as e:
-            self.status.setText(f"✗ {e}")
+        run_async(lambda: self.manager.set_secret(name.strip(), value), done, self.failure)
 
     def activate(self) -> None:
         name = self.selected()
@@ -120,8 +127,11 @@ class McpView(QWidget):
 
     def deactivate(self) -> None:
         if name := self.selected():
-            self.manager.deactivate(name)
-            self.refresh()
+            self.setEnabled(False)
+            def done(_):
+                self.setEnabled(True)
+                self.refresh()
+            run_async(lambda: self.manager.deactivate(name), done, self.failure)
 
     def test(self) -> None:
         name = self.selected()
@@ -137,6 +147,7 @@ class McpView(QWidget):
             self.status.setText(f"✓ {name}: {len(names)} herramientas\n" + ", ".join(names))
 
         def fail(e: Exception) -> None:
-            self.status.setText(f"✗ {name}: {e if isinstance(e, McpError) else type(e).__name__}")
+            self.status.setText(f"✗ {name}: " + self.manager.safe_text(
+                str(e) if isinstance(e, McpError) else type(e).__name__))
 
         run_async(job, done, fail)

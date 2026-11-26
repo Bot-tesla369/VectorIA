@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import signal
+import select
 import subprocess
 import threading
 import time
@@ -41,6 +42,7 @@ class McpClient:
         self._next = 0
         self._stderr: deque[bytes] = deque(maxlen=STDERR_CHUNKS)
         self._broken = ""
+        self._readers: list[threading.Thread] = []
 
     # ---------------------------------------------------------------- proceso
     @property
@@ -54,8 +56,13 @@ class McpClient:
                                          stderr=subprocess.PIPE, start_new_session=True)
         except OSError as e:
             raise McpError(f"no se pudo ejecutar «{self.argv[0]}»: {e.strerror or e}") from None
-        threading.Thread(target=self._read, daemon=True, name="mcp-stdout").start()
-        threading.Thread(target=self._read_errors, daemon=True, name="mcp-stderr").start()
+        assert self.proc.stdin is not None
+        os.set_blocking(self.proc.stdin.fileno(), False)
+        self._readers = [threading.Thread(target=target, daemon=True, name=name)
+                         for target, name in ((self._read, "mcp-stdout"),
+                                              (self._read_errors, "mcp-stderr"))]
+        for thread in self._readers:
+            thread.start()
         try:
             res = self.request("initialize", {
                 "protocolVersion": PROTOCOL, "capabilities": {},
@@ -92,6 +99,12 @@ class McpClient:
         except (ProcessLookupError, PermissionError):
             pass
         self._fail("sesión cerrada")
+        for thread in self._readers:
+            if thread is not threading.current_thread():
+                thread.join(timeout=1)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
 
     def stderr_tail(self) -> str:
         return b"".join(self._stderr).decode("utf-8", "replace").strip()[-600:]
@@ -160,8 +173,20 @@ class McpClient:
         try:
             with self._write:
                 assert self.proc is not None and self.proc.stdin is not None
-                self.proc.stdin.write(data)
-                self.proc.stdin.flush()
+                if len(data) > MAX_LINE:
+                    raise McpError("petición demasiado grande")
+                fd = self.proc.stdin.fileno()
+                deadline = time.monotonic() + 2
+                remaining = memoryview(data)
+                while remaining:
+                    if self._broken or time.monotonic() > deadline:
+                        raise McpError("el servidor no lee las peticiones")
+                    if select.select([], [fd], [], .1)[1]:
+                        try:
+                            written = os.write(fd, remaining)
+                            remaining = remaining[written:]
+                        except BlockingIOError:
+                            continue
         except (OSError, ValueError, AssertionError):
             raise McpError("no se pudo escribir al servidor") from None
 
@@ -187,6 +212,7 @@ class McpClient:
                         self.notify("notifications/cancelled", {"requestId": rid})
                     except McpError:
                         pass
+                    self.close()
                     raise McpError("cancelado" if cancelled else
                                    f"sin respuesta a {method} en {timeout:.0f} s")
         finally:

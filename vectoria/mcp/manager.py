@@ -24,6 +24,7 @@ from .. import paths
 from ..agents.base_prompt import wrap_untrusted
 from ..providers.base import ToolSpec
 from ..security.redact import redact_with_findings
+from ..security.policy import strictest, load_project_config, PRIVATE
 from ..security.secrets import SecretStore
 from ..store import Store
 from ..tools.memory_tools import DynamicTool, summarize_args
@@ -90,7 +91,15 @@ def parse_config(text: str) -> tuple[dict[str, ServerConfig], list[str]]:
         if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
             errors.append(f"«{name}»: «env» debe ser un mapa de textos.")
             continue
-        literal = SECRET_RE.sub("", "\n".join([*args, *(f"{k}={v}" for k, v in env.items())]))
+        if ("\x00" in command or any("\x00" in a for a in args)
+                or any(not k or "=" in k or "\x00" in k or "\x00" in v for k, v in env.items())):
+            errors.append(f"«{name}»: caracteres inválidos en comando o entorno.")
+            continue
+        if any(re.search(r"(?i)(token|password|secret|api.?key|credential)", k)
+               and not SECRET_RE.fullmatch(v) for k, v in env.items()):
+            errors.append(f"«{name}»: los secretos del entorno deben usar ${{secret:nombre}}.")
+            continue
+        literal = SECRET_RE.sub("", "\n".join([command, *args, *(f"{k}={v}" for k, v in env.items())]))
         if redact_with_findings(literal)[1]:
             errors.append(f"«{name}»: parece haber una clave escrita. Guárdala como secreto y "
                           "usa ${secret:nombre}.")
@@ -118,7 +127,8 @@ class McpManager:
         self._lock = threading.RLock()
         self._sessions: dict[tuple[str, str], McpClient] = {}
         self._starting: dict[tuple[str, str], threading.Lock] = {}
-        self._allowed_tools: set[tuple[str, str, str]] = set()
+        self._allowed_tools: set[tuple[str, ...]] = set()
+        self._generation = 0
 
     # ------------------------------------------------------------ configuración
     def config_text(self) -> str:
@@ -158,6 +168,7 @@ class McpManager:
     def activate(self, name: str) -> None:
         """Aprobación del usuario para ejecutar **esta** configuración."""
         cfg = self.servers()[name]
+        self.stop(name)
         data = self._approved() | {name: cfg.fingerprint()}
         atomic_write_text(self._approved_file(), json.dumps(data, indent=2))
         self.store.audit("usuario", "mcp.activate", name, "ok", {"orden": cfg.command_line()})
@@ -196,12 +207,24 @@ class McpManager:
         cfg = self.servers().get(name)
         if cfg is None:
             raise McpError("no está configurado")
+        if project_path and strictest(self.store.project_sensitivity(project_path),
+                                      load_project_config(project_path).sensitivity) == PRIVATE \
+                and not cfg.allow_private:
+            raise McpError("proyecto privado y servidor no permitido")
         if not self.is_active(name):
             raise McpError("no está activado (vista MCP → Activar)")
         key = (name, str(project_path or ""))
         with self._lock:
             starting = self._starting.setdefault(key, threading.Lock())
-        with starting:                               # un solo arranque por servidor y proyecto
+        while not starting.acquire(timeout=.1):
+            if cancel is not None and cancel.is_set():
+                raise McpError("cancelado")
+        try:                                         # un solo arranque por servidor y proyecto
+            if cancel is not None and cancel.is_set():
+                raise McpError("cancelado")
+            if not self.is_active(name) or self.servers()[name].fingerprint() != cfg.fingerprint():
+                raise McpError("la configuración o activación cambió")
+            generation = self._generation
             with self._lock:
                 client = self._sessions.get(key)
             if client is not None and client.alive:
@@ -212,12 +235,21 @@ class McpManager:
             client = McpClient(argv, env, str(project_path) if project_path else None)
             client.start(self.start_timeout, cancel)
             with self._lock:
-                self._sessions[key] = client
+                valid = (generation == self._generation and self.is_active(name)
+                         and self.servers()[name].fingerprint() == cfg.fingerprint())
+                if valid:
+                    self._sessions[key] = client
+            if not valid:
+                client.close()
+                raise McpError("la configuración o activación cambió durante el arranque")
             self.store.audit("mcp", "mcp.start", name, "ok")
             return client
+        finally:
+            starting.release()
 
     def stop(self, name: str | None = None) -> None:
         with self._lock:
+            self._generation += 1
             keys = [k for k in self._sessions if name is None or k[0] == name]
             clients = [self._sessions.pop(k) for k in keys]
             self._allowed_tools = {a for a in self._allowed_tools
@@ -245,7 +277,7 @@ class McpManager:
                 client = self.session(name, project_path, cancel)
                 listed = client.list_tools(cancel=cancel)
             except McpError as e:
-                problems.append(f"MCP «{name}» no disponible: {e}")
+                problems.append(self.safe_text(f"MCP «{name}» no disponible: {e}"))
                 continue
             for t in listed:
                 full = tool_name(name, str(t["name"]))
@@ -259,26 +291,43 @@ class McpManager:
                     name, str(t["name"]), agent_id, project_path, is_private, cancel))
         return list(tools.values()), problems
 
+    def safe_text(self, text: str) -> str:
+        for name in self.secret_names():
+            value = self.secrets.get(f"mcp:{name}")
+            if value:
+                text = text.replace(value, "[REDACTADO]")
+        return redact_with_findings(text)[0]
+
     def _handler(self, server: str, tool: str, agent_id: str, project_path: str | None,
                  is_private: Callable[[], bool], cancel: threading.Event | None):
         def run(args: dict[str, Any]) -> tuple[bool, str]:
             cfg = self.servers().get(server)
             if cfg is None or (is_private() and not cfg.allow_private):
                 return False, "Este servidor MCP no está permitido en este proyecto."
-            key = (server, tool, cfg.fingerprint())
+            if not self.is_active(server) or (cancel is not None and cancel.is_set()):
+                return False, "Servidor desactivado o ejecución cancelada."
+            key = (server, tool, cfg.fingerprint(), agent_id, str(project_path or ""),
+                   str(self._generation))
             if key not in self._allowed_tools:
                 detail = {"server": server, "tool": tool, "orden": cfg.command_line(),
-                          "arguments": summarize_args(args, 1500),
+                          "arguments": self.safe_text(summarize_args(args, 1500)),
                           "proyecto": project_path or "(sin proyecto)"}
                 if self.ask is None or not self.ask(
                         f"@{agent_id}: usar {server} → {tool}", detail, cancel, agent_id):
                     self.store.audit(agent_id, "mcp.denied", f"{server}/{tool}", "denegado")
                     return False, "El usuario no aprobó usar esta herramienta."
+                # La decisión corresponde a este agente/proyecto y configuración, no a otra
+                # que se haya guardado mientras el usuario revisaba el diálogo.
+                current = self.servers().get(server)
+                if (str(self._generation) != key[-1] or current is None or current.fingerprint() != cfg.fingerprint()
+                        or not self.is_active(server) or (is_private() and not current.allow_private)
+                        or (cancel is not None and cancel.is_set())):
+                    return False, "La configuración, privacidad o activación cambió."
                 self._allowed_tools.add(key)
             try:
                 ok, text = self.session(server, project_path, cancel).call_tool(
                     tool, args, self.call_timeout, cancel)
             except McpError as e:
-                return False, wrap_untrusted(f"El servidor MCP falló: {e}", f"mcp:{server}")
-            return ok, wrap_untrusted(text, f"mcp:{server}/{tool}")
+                return False, wrap_untrusted(self.safe_text(f"El servidor MCP falló: {e}"), f"mcp:{server}")
+            return ok, wrap_untrusted(self.safe_text(text), f"mcp:{server}/{tool}")
         return run

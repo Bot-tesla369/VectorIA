@@ -59,6 +59,7 @@ class ClientTest(unittest.TestCase):
         c = self.client()
         with self.assertRaises(McpError):
             c.call_tool("slow", {}, timeout=0.3)
+        c = self.client()                       # el timeout cierra el servidor anterior
         cancel = threading.Event()
         threading.Timer(0.3, cancel.set).start()
         t0 = time.time()
@@ -148,7 +149,7 @@ class ManagerTest(ManagerCase):
         self.assertTrue(ok, text)
         data = json.loads(text.split("\n", 1)[1].split("\n[contenido")[0])
         self.assertNotIn("CLAVE_DEL_HOST", data["env"])
-        self.assertEqual(data["env"]["TOKEN"], "valor-secreto-de-prueba")
+        self.assertEqual(data["env"]["TOKEN"], "[REDACTADO]")
         self.assertEqual(data["argv"], [str(self.home)])
         self.assertEqual(data["cwd"], str(self.home))
 
@@ -242,3 +243,98 @@ class AgentUsesMcpTest(ManagerCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class McpRegressionTest(ManagerCase):
+    def test_permissions_are_scoped_to_agent_and_project(self):
+        self.mcp.activate("fake")
+        for agent, project in [("a", self.home), ("b", self.home), ("a", self.home / "otro")]:
+            project.mkdir(exist_ok=True)
+            tools, _ = self.mcp.tools_for(["fake"], agent, str(project), lambda: False, None)
+            echo = next(t for t in tools if t.spec.name.endswith("__echo"))
+            self.assertTrue(echo.handler({"text": "hola"})[0])
+        self.assertEqual(len(self.asked), 3)
+
+    def test_deactivation_during_approval_blocks_call(self):
+        self.mcp.activate("fake")
+        echo = next(t for t in self.tools()[0] if t.spec.name.endswith("__echo"))
+        def ask(*args):
+            self.mcp.deactivate("fake")
+            return True
+        self.mcp.ask = ask
+        self.assertFalse(echo.handler({"text": "no"})[0])
+        self.assertEqual(self.mcp._sessions, {})
+
+    def test_private_flip_during_approval_blocks_call(self):
+        self.mcp.activate("fake")
+        private = [False]
+        tools, _ = self.mcp.tools_for(["fake"], "a", str(self.home), lambda: private[0], None)
+        def ask(*args):
+            private[0] = True
+            return True
+        self.mcp.ask = ask
+        echo = next(t for t in tools if t.spec.name.endswith("__echo"))
+        self.assertFalse(echo.handler({})[0])
+
+    def test_direct_session_blocks_private_project(self):
+        self.store.add_project("privado", str(self.home), "privado")
+        self.mcp.activate("fake")
+        with self.assertRaisesRegex(McpError, "privado"):
+            self.mcp.session("fake", str(self.home))
+        self.assertFalse(self.marker.exists())
+
+    def test_command_literal_secret_rejected(self):
+        _, errors = parse_config(json.dumps({"mcpServers": {"s": {
+            "command": "ghp_" + "a" * 36}}}))
+        self.assertTrue(errors)
+
+    def test_deactivation_while_starting_closes_new_client(self):
+        from unittest.mock import patch
+        started, release = threading.Event(), threading.Event()
+        closed, errors = [], []
+        class SlowClient:
+            def __init__(self, *args): pass
+            def start(self, *args):
+                started.set()
+                release.wait(5)
+            def close(self): closed.append(True)
+        self.mcp.activate("fake")
+        def run():
+            try: self.mcp.session("fake", str(self.home))
+            except McpError as e: errors.append(str(e))
+        with patch("vectoria.mcp.manager.McpClient", SlowClient):
+            thread = threading.Thread(target=run)
+            thread.start()
+            self.assertTrue(started.wait(5))
+            self.mcp.deactivate("fake")
+            release.set()
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(closed)
+        self.assertTrue(errors)
+        self.assertEqual(self.mcp._sessions, {})
+
+
+    def test_stop_from_view_does_not_block_graphical_thread(self):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        from vectoria.ui.views.mcp import McpView
+        app = QApplication.instance() or QApplication([])
+        view = McpView(self.mcp, lambda: str(self.home))
+        self.addCleanup(view.close)
+        entered, release = threading.Event(), threading.Event()
+        def slow_stop(name):
+            entered.set()
+            release.wait(5)
+        with patch.object(self.mcp, "deactivate", side_effect=slow_stop):
+            t0 = time.monotonic()
+            view.deactivate()
+            self.assertLess(time.monotonic() - t0, .2)
+            self.assertTrue(entered.wait(2))
+            app.processEvents()
+            release.set()
+            deadline = time.monotonic() + 5
+            while not view.isEnabled() and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(.01)
+            self.assertTrue(view.isEnabled())
