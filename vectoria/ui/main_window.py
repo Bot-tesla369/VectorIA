@@ -13,7 +13,7 @@ from .. import APP_NAME, events
 from ..agents.definition import AgentDef, AgentError
 from ..chat import BudgetExceeded, ChatService, ChatTarget
 from ..orchestration.orchestrator import Orchestrator
-from ..orchestration.router import route
+from ..orchestration.router import route, chain_request
 from ..config import Settings
 from ..events import Event, EventBus
 from ..providers.base import ProviderError
@@ -31,6 +31,7 @@ from .views.plugins import PluginsView
 from ..plugins.importer import PluginManager
 from .views.audit import AuditView
 from .views.chat import ChatView
+from .views.console import ConsoleView
 from .views.file_preview import FilePreviewView
 from .views.placeholder import PlaceholderView
 from .views.providers import ProvidersView
@@ -46,7 +47,8 @@ from .widgets.sidebar import Sidebar
 log = logging.getLogger("vectoria.ui")
 
 # Pestañas principales (barra superior).
-TABS = [("chat", "Chat", "Ctrl+1"), ("office", "Oficina", "Ctrl+2"), ("tasks", "Tareas", "Ctrl+3")]
+TABS = [("chat", "Chat", "Ctrl+1"), ("office", "Oficina", "Ctrl+2"),
+        ("tasks", "Tareas", "Ctrl+3"), ("console", "Consola", "Ctrl+4")]
 
 PLACEHOLDERS = {}
 
@@ -140,6 +142,8 @@ class MainWindow(QMainWindow):
         self.chat.target.agent_changed.connect(self._agent_changed)
         self.chat.target.model_changed.connect(self._agent_model_changed)
         self._add_view("chat", self.chat)
+        self.console = ConsoleView()
+        self._add_view("console", self.console)
         self.agents_view = AgentsView(
             chat.agents, registry, chat.skills, store, chat.memory_for,
             mcp_servers=lambda: list(chat.mcp.servers()) if chat.mcp else [])
@@ -425,6 +429,10 @@ class MainWindow(QMainWindow):
 
     def on_send(self, text: str) -> None:
         self.go("chat")
+        chain = chain_request(text)
+        if chain is not None:
+            self.start_chain(chain)
+            return
         if text.startswith("/"):
             self.run_slash(text)
             return
@@ -453,6 +461,22 @@ class MainWindow(QMainWindow):
         self.bus.emit(events.USER_MESSAGE, text=r.text, conversation_id=conv, to=agent.id)
         self._dispatch(conv, r.text, target)
 
+    def start_chain(self, text: str) -> None:
+        agent = self.agents.get("claude")
+        if agent is None:
+            self.chat.add_message("error", "Cadena", "Falta el agente @claude. Reinicia VectorIA.")
+            return
+        conv = self._ensure_conversation()
+        try:
+            target = self.orch.planning_target(agent, conv, self.settings.get("last_project_id"),
+                                                self._project_path(), chain=True)
+        except ProviderError as e:
+            self.chat.add_message("error", "Cadena", e.user_message())
+            return
+        self.chat.add_message("user", "Tú", f"/cadena @claude @chatgpt {text}")
+        self.bus.emit(events.USER_MESSAGE, text=text, conversation_id=conv, to=agent.id)
+        self._dispatch(conv, text, target)
+
     def _dispatch(self, conv: int, text: str, target: ChatTarget) -> None:
         try:
             self.chat_service.send(conv, text, target, self._sensitivity())
@@ -475,6 +499,8 @@ class MainWindow(QMainWindow):
         cmd = text.split()[0].lower()
         if cmd == "/demo":
             self.start_demo(text[len("/demo"):].strip())
+        elif cmd == "/cadena":
+            self.chat.add_message("system", "Cadena", "Uso: /cadena @claude @chatgpt <petición>")
         elif cmd == "/plan":
             tasks = self.orch.board.recent(30)
             if not tasks:
@@ -520,6 +546,7 @@ class MainWindow(QMainWindow):
         rid = str(p.get("request_id") or "")
         background = rid.startswith(("task-", "summary-"))
         self.office.on_event(ev)
+        self.console.on_event(ev)
         if ev.type in (events.TASK_CREATED, events.TASK_UPDATED):
             self.tasks_view.schedule_refresh()
             return
@@ -605,9 +632,14 @@ class MainWindow(QMainWindow):
         md = [f"## {item['kind_name']}", item["title"]]
         if d.get("tasks"):
             md.append("### Tareas propuestas")
-            md += [f"{i}. **{t['title']}** → @{t['assignee']}"
-                   + (f" (depende de {', '.join('#' + str(x) for x in t['depends_on'])})"
-                      if t.get("depends_on") else "") for i, t in enumerate(d["tasks"], 1)]
+            for i, t in enumerate(d["tasks"], 1):
+                md.append(f"{i}. **{t['title']}** → @{t['assignee']}"
+                          + (f" (depende de {', '.join('#' + str(x) for x in t['depends_on'])})"
+                             if t.get("depends_on") else ""))
+                if t.get("description"):
+                    md.append(f"\n**Plan:** {t['description']}")
+                if t.get("acceptance"):
+                    md.append(f"\n**Criterios de aceptación:** {t['acceptance']}")
         if d.get("command"):
             md.append(f"### Comando (se ejecutará en el sandbox, red: "
                       f"{'SÍ' if d.get('network') else 'no'})\n```\n{d['command']}\n```")

@@ -216,7 +216,7 @@ class ProviderDetail(QWidget):
         self.region_lb.setText(_region_badge(cfg.region) + f" &nbsp;·&nbsp; <span style='color:{T.DIM}'>{cfg.id}</span>")
         self.enabled.setChecked(cfg.enabled)
         self.base_url.setText(cfg.base_url)
-        self.base_url.setEnabled(cfg.type != "mock")
+        self.base_url.setEnabled(cfg.type not in ("mock", "cli"))
         self.region.setCurrentText(cfg.region)
         self.default_model.clear()
         self.default_model.addItems(cfg.suggested_models)
@@ -242,7 +242,8 @@ class ProviderDetail(QWidget):
         self.key_row.setVisible(cfg.needs_key)
         self.key_edit.clear()
         if not cfg.needs_key:
-            self.key_status.setText("No necesita clave.")
+            self.key_status.setText("Usa la sesión del CLI oficial. La conexión solo comprueba el ejecutable."
+                                    if cfg.type == "cli" else "No necesita clave.")
             return
         ok, msg = self.registry.secrets.available()
         if not ok:

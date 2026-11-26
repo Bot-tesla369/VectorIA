@@ -87,7 +87,7 @@ class MainWindowSmokeTest(TempHomeTestCase):
 
     def test_open_navigate_close(self):
         win = self._window()
-        for key in ("office", "tasks", "agents", "skills", "mcp", "plugins", "providers",
+        for key in ("office", "tasks", "console", "agents", "skills", "mcp", "plugins", "providers",
                     "audit", "settings", "chat"):
             win.go(key)
             _app.processEvents()

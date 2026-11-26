@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import re
 import threading
 from dataclasses import dataclass, field
@@ -18,12 +19,13 @@ from ..security.secrets import SecretStore
 from .anthropic import AnthropicProvider
 from .base import REGIONS, Provider
 from .mock import MockProvider
+from .cli import CliProvider
 from .openai_compat import OpenAICompatProvider
 from .pricing import Price, parse_price
 
 log = logging.getLogger("vectoria.providers.registry")
 
-TYPES = ("openai_compat", "anthropic", "mock")
+TYPES = ("openai_compat", "anthropic", "mock", "cli")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,31}$")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -36,6 +38,16 @@ HEADER = """\
 
 # Valores sugeridos (verificados el 2026-11-23; revisar periódicamente).
 DEFAULT_PROVIDERS: dict[str, dict[str, Any]] = {
+    "claude-cli": {
+        "name": "Claude Code (sesión CLI)", "type": "cli", "base_url": "", "region": "US",
+        "needs_key": False, "default_model": "default", "suggested_models": ["default"],
+        "timeout": 300,
+    },
+    "codex-cli": {
+        "name": "Codex (sesión ChatGPT)", "type": "cli", "base_url": "", "region": "US",
+        "needs_key": False, "default_model": "default", "suggested_models": ["default"],
+        "timeout": 300,
+    },
     "anthropic": {
         "name": "Anthropic (Claude)", "type": "anthropic",
         "base_url": "https://api.anthropic.com/v1", "region": "US",
@@ -158,6 +170,8 @@ def validate(pid: str, raw: dict[str, Any], builtin: bool = False) -> ProviderCo
     if not isinstance(raw, dict):
         raise ConfigError(f"«{pid}»: debe ser un mapa.")
     ptype = raw.get("type", "openai_compat")
+    if pid in ("claude-cli", "codex-cli") and ptype != "cli":
+        raise ConfigError("Los proveedores oficiales CLI no pueden convertirse en proveedores API.")
     if ptype not in TYPES:
         raise ConfigError(f"«{pid}»: tipo «{ptype}» desconocido ({', '.join(TYPES)}).")
     region = str(raw.get("region", "US")).upper()
@@ -165,7 +179,16 @@ def validate(pid: str, raw: dict[str, Any], builtin: bool = False) -> ProviderCo
         raise ConfigError(f"«{pid}»: región «{region}» inválida ({', '.join(REGIONS)}).")
     needs_key = bool(raw.get("needs_key", True))
     base_url = str(raw.get("base_url", "")).strip()
-    if ptype != "mock":
+    if ptype == "cli":
+        if pid not in ("claude-cli", "codex-cli") or region != "US" or needs_key:
+            raise ConfigError("Los CLI oficiales requieren su id original, región US y ninguna clave API.")
+        if base_url or raw.get("pricing") or raw.get("headers") or raw.get("extra_body"):
+            raise ConfigError("Los CLI usan la sesión oficial, sin URL, precios API ni cabeceras.")
+        timeout_cli = raw.get("timeout", 300)
+        if (not isinstance(timeout_cli, (int, float)) or isinstance(timeout_cli, bool) or
+                not math.isfinite(timeout_cli) or not 1 <= timeout_cli <= 1800):
+            raise ConfigError("El tiempo máximo CLI debe estar entre 1 y 1800 segundos.")
+    if ptype not in ("mock", "cli"):
         u = urlparse(base_url)
         if u.scheme not in ("http", "https") or not u.netloc:
             raise ConfigError(f"«{pid}»: la URL base debe empezar por https://")
@@ -332,7 +355,9 @@ class ProviderRegistry:
                 return self.secrets.get(p)
 
             prov: Provider
-            if cfg.type == "anthropic":
+            if cfg.type == "cli":
+                prov = CliProvider(pid, timeout=cfg.timeout)
+            elif cfg.type == "anthropic":
                 prov = AnthropicProvider(pid, cfg.base_url, cfg.region, key_getter,
                                          headers=cfg.headers, timeout=cfg.timeout,
                                          transport=transport)

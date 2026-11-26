@@ -15,6 +15,8 @@ from .. import events as E
 from ..config import Settings
 from ..events import EventBus
 from ..providers.base import ChatMessage, ChatRequest, Provider, ProviderError, Usage
+from ..providers.cli import CliProvider
+from ..security.redact import redact
 from ..providers.pricing import cost_usd
 from ..providers.registry import ConfigError, ProviderConfig, ProviderRegistry
 from ..store import Store
@@ -119,14 +121,24 @@ class AgentRuntime:
             emitted = len(partial)
             result.provider_id, result.model = cfg.id, current.model
             try:
-                resp = provider.chat(req, on_token, cancel, on_reasoning)
+                if isinstance(provider, CliProvider):
+                    resp = provider.chat(req, on_token, cancel, on_reasoning,
+                                         on_event=lambda text: self.bus.emit(
+                                             E.CLI_OUTPUT, agent_id=agent, task_id=task_id,
+                                             request_id=request_id, text=text))
+                else:
+                    resp = provider.chat(req, on_token, cancel, on_reasoning)
             except Exception as e:
+                if isinstance(provider, CliProvider) and isinstance(e, ProviderError):
+                    self.bus.emit(E.CLI_OUTPUT, agent_id=agent, task_id=task_id,
+                                  request_id=request_id, text=redact(e.user_message()))
                 if len(partial) != emitted:
                     result.add_segment()
                 if not isinstance(e, ProviderError):
                     raise
                 # Con texto ya mostrado no se cambia: mezclaría dos respuestas.
-                if e.kind not in FALLBACK_KINDS or len(partial) != emitted or cancel.is_set():
+                if (cfg.type == "cli" or e.kind not in FALLBACK_KINDS or
+                        len(partial) != emitted or cancel.is_set()):
                     raise
                 switched = self._next_reserve(current, reserves, e, request_id, task_id)
                 if switched is None:
@@ -159,6 +171,10 @@ class AgentRuntime:
                 raise ProviderError("cancelled")
             messages.append(resp.to_message(cfg.id))
             for tc in resp.tool_calls:
+                if cfg.type == "cli":
+                    self.bus.emit(E.CLI_OUTPUT, agent_id=agent, task_id=task_id,
+                                  request_id=request_id,
+                                  text=redact(f"VectorIA: {tc.name} {summarize_args(tc.arguments, 1000)}"))
                 ok, msg = self._exec_tool(target, request_id, task_id, tc.name, tc.arguments)
                 messages.append(ChatMessage("tool", msg, tool_call_id=tc.id, is_error=not ok))
                 if ok and tc.name in target.terminal_tools and result.terminal is None:

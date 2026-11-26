@@ -179,18 +179,20 @@ def _kill_group(proc: "subprocess.Popen[bytes]") -> None:
 
 def _capture(argv: list[str], limit: int, timeout: float,
              cancel: threading.Event | None = None,
-             on_stop: Callable[[], bool] | None = None) -> CommandResult:
+             on_stop: Callable[[], bool] | None = None,
+             env: dict[str, str] | None = None, cwd: str | None = None) -> CommandResult:
     """Ejecuta ``argv`` leyendo su salida de forma incremental y acotada.
 
     ``on_stop`` se llama si hay que interrumpirlo (tiempo, cancelación o error).
     """
     out = BoundedOutput(limit)
     try:
-        proc = subprocess.Popen(argv, env=_host_env(), stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(argv, env=_host_env() if env is None else env, cwd=cwd,
+                                stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True)
     except OSError as e:
-        raise RuntimeError(f"No se pudo ejecutar Podman: {e.strerror or e}") from e
+        raise RuntimeError(f"No se pudo ejecutar el proceso: {e.strerror or e}") from e
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
     deadline = time.monotonic() + timeout

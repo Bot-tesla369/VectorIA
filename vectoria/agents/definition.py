@@ -266,13 +266,16 @@ class AgentRepository:
         return roots
 
     def ensure_defaults(self) -> int:
-        """Copia las plantillas si no hay ningún agente todavía."""
+        """Instala el equipo inicial; añade los CLI nuevos sin sobrescribir agentes."""
         self.root.mkdir(parents=True, exist_ok=True)
-        if any(self.root.glob("*/AGENT.md")):
-            return 0
+        existing = any(self.root.glob("*/AGENT.md"))
         n = 0
         for tpl in sorted(TEMPLATES_DIR.glob("*.md")):
+            if existing and tpl.stem not in ("claude", "chatgpt"):
+                continue
             dest = self.root / tpl.stem / "AGENT.md"
+            if dest.exists():
+                continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(tpl, dest)
             n += 1

@@ -124,9 +124,23 @@ class Orchestrator:
 
     # ------------------------------------------------------------- planificar
     def planning_target(self, agent: AgentDef, conversation_id: int, project_id: int | None,
-                        project_path: str | None, demo: bool = False) -> ChatTarget:
+                        project_path: str | None, demo: bool = False,
+                        chain: bool = False) -> ChatTarget:
         """Destino de chat para el orquestador, con ``create_tasks`` y ``ask_user`` conectados."""
-        plan_id = ("demo-" if demo else "plan-") + uuid.uuid4().hex[:8]
+        plan_id = ("chain-" if chain else "demo-" if demo else "plan-") + uuid.uuid4().hex[:8]
+        if chain:
+            claude, codex = self.agent("claude", project_path), self.agent("chatgpt", project_path)
+            if (not project_path or claude is None or codex is None or
+                    claude.provider != "claude-cli" or codex.provider != "codex-cli" or
+                    getattr(self.chat.registry.get(claude.provider), "type", "") != "cli" or
+                    getattr(self.chat.registry.get(codex.provider), "type", "") != "cli"):
+                raise ProviderError("config", "La cadena necesita un proyecto y los agentes @claude "
+                                    "(claude-cli) y @chatgpt (codex-cli).")
+            if codex.permissions.write != "worktree":
+                raise ProviderError("config", "@chatgpt necesita permiso de escritura worktree para la cadena.")
+            self.chat.preflight(self.chat.target_for(claude, project_path))
+            self.chat.preflight(self.chat.target_for(codex, project_path))
+            agent = replace(claude, role="orchestrator", tools=["read_file", "list_dir", "search_text"])
         agent = self._maybe_demo(agent, demo)
         if demo:
             self._demo_plans.add(plan_id)
@@ -136,8 +150,14 @@ class Orchestrator:
                 return False, "Ya has creado el plan de esta petición."
             try:
                 ids = [a.id for a in self.agents(project_path) if a.role != "orchestrator"]
-                need = bool(self.settings.get("orchestration.require_plan_approval", True))
-                tasks = self.board.create_plan(plan_id, args.get("tasks"), ids, conversation_id,
+                specs = args.get("tasks")
+                if chain:
+                    if (not isinstance(specs, list) or len(specs) != 1 or
+                            not isinstance(specs[0], dict) or
+                            specs[0].get("assignee") != "chatgpt" or specs[0].get("depends_on")):
+                        return False, "La cadena requiere UNA tarea asignada a chatgpt, sin dependencias."
+                need = chain or bool(self.settings.get("orchestration.require_plan_approval", True))
+                tasks = self.board.create_plan(plan_id, specs, ids, conversation_id,
                                                project_id, "proposed" if need else "pending")
             except TaskError as e:
                 return False, f"Plan rechazado: {e} Corrígelo y vuelve a llamar a create_tasks."
@@ -147,7 +167,8 @@ class Orchestrator:
                     "plan", f"Plan de {len(tasks)} tareas", {
                         "plan_id": plan_id,
                         "tasks": [{"id": t.id, "title": t.title, "assignee": t.assignee,
-                                   "depends_on": t.depends_on} for t in tasks]},
+                                   "depends_on": t.depends_on, "description": t.description,
+                                   "acceptance": t.acceptance} for t in tasks]},
                     agent_id=agent.id)
                 return True, (f"Plan {plan_id} creado con {len(tasks)} tareas; espera la "
                               "aprobación del usuario. Termina tu turno con un resumen breve.")
@@ -170,7 +191,13 @@ class Orchestrator:
         agent = replace(agent, tools=tools)
         roster = _roster(self.agents(project_path), self._readiness)
         target = self.chat.target_for(agent, project_path, handlers, terminal=PLANNING_TOOLS,
-                                      extra_context=[ORCHESTRATOR_GUIDE, roster])
+                                      extra_context=[ORCHESTRATOR_GUIDE, roster] + ([
+                                          "## Cadena Claude → Codex → Claude\nCrea UNA tarea para "
+                                          "chatgpt, sin dependencias: incluye el plan completo en "
+                                          "description y los criterios verificables en acceptance. "
+                                          "Daniel debe aprobarla antes de ejecutar. Claude revisará "
+                                          "después el diff y la salida de las pruebas."
+                                      ] if chain else []))
         target.sensitivity = self._sensitivity_floor(project_id)
         return target
 
@@ -425,8 +452,17 @@ class Orchestrator:
         return "\n\n".join(parts)
 
     def _reviewer(self, task: Task) -> AgentDef | None:
+        if (task.plan_id or "").startswith("chain-"):
+            claude = self.agent("claude", self._project_path(task))
+            if claude and claude.provider == "claude-cli" and self._readiness(claude) == "listo":
+                return replace(claude, role="reviewer",
+                               tools=["read_file", "list_dir", "search_text", "git_diff"])
+            return None
         demo = self.is_demo(task.plan_id)
         for a in self.agents(self._project_path(task)):
+            # Los nuevos CLI se usan por petición explícita; no sustituyen al revisor API.
+            if a.provider in ("claude-cli", "codex-cli"):
+                continue
             if a.role == "reviewer" and a.id != task.assignee and \
                     (demo or self._readiness(a) == "listo"):
                 return a
@@ -454,6 +490,13 @@ class Orchestrator:
         if agent is None:
             self.board.update(task_id, status="failed",
                               result=f"El agente «{task.assignee}» ya no existe.")
+            return
+        if (task.plan_id or "").startswith("chain-") and (
+                agent.provider != "codex-cli" or agent.permissions.write != "worktree" or
+                agent.fallback or getattr(self.chat.registry.get(agent.provider), "type", "") != "cli"):
+            self.board.update(task_id, status="failed",
+                              result="La configuración de @chatgpt cambió; la cadena requiere "
+                              "codex-cli, escritura worktree y ninguna reserva API.")
             return
         task = self.board.update(task_id, status="in_progress")
 
@@ -527,7 +570,8 @@ class Orchestrator:
             verdict.update(ok=False, notes=str(args.get("notes", "")))
             return True, "Cambios solicitados."
 
-        max_cycles = int(self.settings.get("limits.max_review_cycles", 2))
+        max_cycles = (2 if (task.plan_id or "").startswith("chain-") else
+                      int(self.settings.get("limits.max_review_cycles", 2)))
         rtools = list(dict.fromkeys([*reviewer.tools, "approve", "request_changes"]))
         rtarget = self._target(replace(reviewer, tools=rtools), task,
                                {"approve": approve, "request_changes": request_changes},
@@ -628,7 +672,7 @@ class Orchestrator:
         fallback = (f"**Plan terminado:** {ok} de {len(tasks)} tareas listas para integrar.\n\n"
                     + "\n".join(f"- #{t.id} {t.title} — {STATUS_NAMES[t.status]}" for t in tasks))
         text = fallback
-        if orch is not None:
+        if orch is not None and not plan_id.startswith("chain-"):
             # El resumen lleva resultados del proyecto: mismas reglas que las tareas.
             target = self.chat.target_for(
                 replace(self._maybe_demo(orch, self.is_demo(plan_id)), tools=[]),

@@ -27,11 +27,12 @@ COST_UPDATED = "cost.updated"
 BUDGET_WARNING = "budget.warning"
 USER_MESSAGE = "user.message"
 STOP_ALL = "control.stop_all"
+CLI_OUTPUT = "cli.output"
 
 AGENT_STATES = ("idle", "thinking", "tool", "waiting_approval", "error", "done")
 
 # Eventos de alta frecuencia que no se guardan en la tabla ``events``.
-EPHEMERAL = frozenset({AGENT_TOKEN})
+EPHEMERAL = frozenset({AGENT_TOKEN, CLI_OUTPUT})
 
 WILDCARD = "*"
 

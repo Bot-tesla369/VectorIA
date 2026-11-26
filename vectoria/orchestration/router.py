@@ -7,6 +7,17 @@ from dataclasses import dataclass
 MENTION_RE = re.compile(r"^\s*@([a-z0-9][a-z0-9_\-]{1,31})\b[\s,:]*", re.IGNORECASE)
 
 
+def chain_request(text: str) -> str | None:
+    explicit = re.fullmatch(r"\s*/cadena\s+@claude\s+@chatgpt\s+(.+)", text, re.S | re.I)
+    if explicit:
+        return explicit.group(1).strip() or None
+    if (re.match(r"\s*@claude\b", text, re.I) and
+            re.search(r"@chatgpt\b", text, re.I) and
+            re.search(r"\bplan\w*", text, re.I) and re.search(r"\bvalid\w*", text, re.I)):
+        return text.strip()
+    return None
+
+
 @dataclass
 class Route:
     agent_id: str | None      # None = destino por defecto (orquestador o agente activo)
