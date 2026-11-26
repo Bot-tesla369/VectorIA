@@ -41,6 +41,9 @@ def run_cli() -> int:
         return 2
     registry = ProviderRegistry(store)
     found = {c.id: store.get(c.id) for c in registry.all() if c.needs_key}
+    from .mcp.manager import McpManager
+    found |= {f"mcp:{n}": store.get(f"mcp:{n}")
+              for n in McpManager(store, None).secret_names()}
     found = {k: v for k, v in found.items() if v}
     print(f"Claves en el llavero: {', '.join(sorted(found)) or 'ninguna'}")
     hits = scan(found)

@@ -61,6 +61,8 @@ class MainWindowSmokeTest(TempHomeTestCase):
         from vectoria.orchestration.taskboard import TaskBoard
         self.orch = Orchestrator(self.chat, TaskBoard(self.store, self.bus),
                                  Approvals(self.store, self.bus))
+        from vectoria.mcp.manager import McpManager
+        self.chat.mcp = McpManager(self.registry.secrets, self.store)
 
     def tearDown(self):
         qInstallMessageHandler(None)
@@ -80,12 +82,23 @@ class MainWindowSmokeTest(TempHomeTestCase):
 
     def test_open_navigate_close(self):
         win = self._window()
-        for key in ("office", "tasks", "agents", "skills", "plugins", "providers", "audit",
-                    "settings", "chat"):
+        for key in ("office", "tasks", "agents", "skills", "mcp", "plugins", "providers",
+                    "audit", "settings", "chat"):
             win.go(key)
             _app.processEvents()
             self.assertIs(win.stack.currentWidget(), win.views[key])
         self.assertTrue(win.tab_btns["chat"].isChecked())
+
+        # MCP: pegar el ejemplo, guardar y dar acceso a un agente (sin ejecutar nada).
+        view = win.mcp_view
+        view.insert_example()
+        view.save()
+        self.assertEqual(view.status.text(), "✓ Guardado")
+        self.assertEqual(view.selected(), "archivos")
+        self.assertIn("sin activar", view.list.currentItem().text())
+        win.agents_view.form.load({"id": "x", "provider": "mock", "mcp": ["archivos"]}, "texto")
+        self.assertEqual(win.agents_view.form.dump()[0]["mcp"], ["archivos"])
+        self.assertFalse(win.reload_btn.isVisible())
         win.go("audit")
         self.assertTrue(win.sidebar.nav_btns["audit"].isChecked())
         self.assertFalse(win.tab_btns["chat"].isChecked())

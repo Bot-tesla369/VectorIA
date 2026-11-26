@@ -62,8 +62,9 @@ class AgentForm(QWidget):
     """Campos del frontmatter + instrucciones."""
 
     def __init__(self, registry: ProviderRegistry, skills: SkillRepository,
-                 parent: QWidget | None = None):
+                 mcp_servers=lambda: [], parent: QWidget | None = None):
         super().__init__(parent)
+        self.mcp_servers = mcp_servers
         self.registry = registry
         self.skills = skills
         self._extra: dict[str, Any] = {}
@@ -110,6 +111,7 @@ class AgentForm(QWidget):
         self.allowed = QLineEdit()
         self.allowed.setPlaceholderText("python3, pytest, npm test")
         self.skill_list = _checklist()
+        self.mcp_list = _checklist()
         self.color = QLineEdit()
         self.instructions = QPlainTextEdit()
         self.instructions.setMinimumHeight(180)
@@ -125,6 +127,7 @@ class AgentForm(QWidget):
         form.addRow("Comandos", self.commands)
         form.addRow("Comandos permitidos", self.allowed)
         form.addRow("Skills", self.skill_list)
+        form.addRow("Servidores MCP", self.mcp_list)
         form.addRow("Color", self.color)
         form.addRow("Instrucciones", self.instructions)
         scroll.setWidget(inner)
@@ -148,7 +151,7 @@ class AgentForm(QWidget):
 
     def load(self, data: dict[str, Any], body: str) -> None:
         known = {"id", "name", "role", "provider", "model", "temperature", "max_tokens", "tools",
-                 "permissions", "budget_daily_usd", "skills", "color"}
+                 "permissions", "budget_daily_usd", "skills", "color", "mcp"}
         self._extra = {k: v for k, v in data.items() if k not in known}
         self.id.setText(str(data.get("id", "")))
         self.name.setText(str(data.get("name", "")))
@@ -188,6 +191,8 @@ class AgentForm(QWidget):
         self.allowed.setText(", ".join(perms.get("allowed_commands") or []))
         _set_checked(self.skill_list, list(data.get("skills") or []),
                      [(s.name, s.description) for s in self.skills.list()])
+        _set_checked(self.mcp_list, list(data.get("mcp") or []),
+                     [(n, "Servidor MCP (vista MCP)") for n in self.mcp_servers()])
         self.color.setText(str(data.get("color", "#ff1744")))
         self.instructions.setPlainText(body.strip())
 
@@ -207,6 +212,8 @@ class AgentForm(QWidget):
             "allowed_commands": [c.strip() for c in self.allowed.text().split(",") if c.strip()]}
         fm["budget_daily_usd"] = self.budget.value() or None
         fm["skills"] = _checked(self.skill_list)
+        if _checked(self.mcp_list):
+            fm["mcp"] = _checked(self.mcp_list)
         fm["color"] = self.color.text().strip()
         fm.update(self._extra)
         return fm, self.instructions.toPlainText()
@@ -295,7 +302,8 @@ class AgentsView(QWidget):
     agents_changed = pyqtSignal()
 
     def __init__(self, repo: AgentRepository, registry: ProviderRegistry, skills: SkillRepository,
-                 store: Store, memory_factory, parent: QWidget | None = None):
+                 store: Store, memory_factory, parent: QWidget | None = None,
+                 mcp_servers=lambda: []):
         super().__init__(parent)
         self.repo = repo
         self.registry = registry
@@ -330,7 +338,7 @@ class AgentsView(QWidget):
         rl = QVBoxLayout(right)
         rl.setContentsMargins(16, 0, 0, 0)
         self.tabs = QTabWidget()
-        self.form = AgentForm(registry, skills)
+        self.form = AgentForm(registry, skills, mcp_servers)
         self.markdown = QPlainTextEdit()
         self.markdown.setObjectName("Code")
         self.memory = MemoryPanel()

@@ -26,6 +26,7 @@ from .bridge import QtBridge
 from .reload import import_error, source_stamp
 from .views.agents import AgentsView
 from .views.office import OfficeView
+from .views.mcp import McpView
 from .views.audit import AuditView
 from .views.chat import ChatView
 from .views.file_preview import FilePreviewView
@@ -46,9 +47,9 @@ log = logging.getLogger("vectoria.ui")
 TABS = [("chat", "Chat", "Ctrl+1"), ("office", "Oficina", "Ctrl+2"), ("tasks", "Tareas", "Ctrl+3")]
 
 PLACEHOLDERS = {
-    "plugins": ("Plugins", "Paquetes declarativos de agentes, skills y servidores MCP.",
-                "Un plugin es solo un paquete de archivos (`plugin.yaml`, `agents/`, `skills/`, "
-                "`mcp.json`). **Nunca** se importa código Python de un plugin.", "Fase 6"),
+    "plugins": ("Plugins", "Importar agentes, skills y MCP desde un repositorio de GitHub.",
+                "En construcción. Solo se copiarán archivos declarativos; **nunca** se "
+                "ejecutará código de un plugin.", "En construcción"),
 }
 
 
@@ -141,7 +142,9 @@ class MainWindow(QMainWindow):
         self.chat.target.agent_changed.connect(self._agent_changed)
         self.chat.target.model_changed.connect(self._agent_model_changed)
         self._add_view("chat", self.chat)
-        self.agents_view = AgentsView(chat.agents, registry, chat.skills, store, chat.memory_for)
+        self.agents_view = AgentsView(
+            chat.agents, registry, chat.skills, store, chat.memory_for,
+            mcp_servers=lambda: list(chat.mcp.servers()) if chat.mcp else [])
         self.agents_view.agents_changed.connect(self.reload_agents)
         self._add_view("agents", self.agents_view)
         self._add_view("skills", SkillsView(chat.skills, store))
@@ -159,6 +162,9 @@ class MainWindow(QMainWindow):
         self.providers_view = ProvidersView(registry, store)
         self.providers_view.providers_changed.connect(self._providers_changed)
         self._add_view("providers", self.providers_view)
+        if chat.mcp is not None:
+            self.mcp_view = McpView(chat.mcp, self._project_path)
+            self._add_view("mcp", self.mcp_view)
         for key, (title, sub, text, phase) in PLACEHOLDERS.items():
             self._add_view(key, PlaceholderView(title, sub, text, phase))
         self.audit_view = AuditView(store)
@@ -259,7 +265,8 @@ class MainWindow(QMainWindow):
     def palette_commands(self) -> list[tuple[str, str, object]]:
         cmds: list[tuple[str, str, object]] = [
             (f"Ir a {text}", sc, (lambda k=key: self.go(k))) for key, text, sc in TABS]
-        for key, title in (("agents", "Agentes"), ("skills", "Skills"), ("plugins", "Plugins"),
+        for key, title in (("agents", "Agentes"), ("skills", "Skills"), ("mcp", "MCP"),
+                           ("plugins", "Plugins"),
                            ("providers", "APIs"), ("audit", "Auditoría"), ("settings", "Ajustes")):
             cmds.append((f"Ir a {title}", "", (lambda k=key: self.go(k))))
         cmds += [
@@ -574,6 +581,10 @@ class MainWindow(QMainWindow):
         if d.get("command"):
             md.append(f"### Comando (se ejecutará en el sandbox, red: "
                       f"{'SÍ' if d.get('network') else 'no'})\n```\n{d['command']}\n```")
+        if d.get("server"):
+            md.append(f"### Servidor MCP (se ejecuta en tu equipo)\n```\n{d.get('orden', '')}\n```"
+                      f"\nProyecto: `{d.get('proyecto', '')}`\n### Argumentos\n"
+                      f"```json\n{d.get('arguments', '')}\n```")
         if d.get("files"):
             md.append("### Archivos\n" + "\n".join(f"- `{f}`" for f in d["files"]))
         for key, title in (("motivo", "Motivo"), ("notes", "Notas del revisor"),

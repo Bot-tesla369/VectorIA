@@ -15,6 +15,7 @@ from .common import button, label
 NAV_ITEMS = [
     ("agents", "Agentes", "agents"),
     ("skills", "Skills", "skills"),
+    ("mcp", "MCP", "plugins"),
     ("plugins", "Plugins", "plugins"),
     ("providers", "APIs", "api"),
     ("audit", "Auditoría", "audit"),

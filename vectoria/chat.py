@@ -13,7 +13,7 @@ import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import events as E
 from .agents.base_prompt import BASE_SYSTEM
@@ -31,6 +31,9 @@ from .security.policy import PRIVATE, load_project_config, strictest
 from .security.redact import redact_with_findings
 from .store import Store
 from .tools.memory_tools import ToolExecutor
+
+if TYPE_CHECKING:
+    from .mcp.manager import McpManager
 
 log = logging.getLogger("vectoria.chat")
 
@@ -93,6 +96,7 @@ class ChatService:
         self.settings = settings
         self.agents = agents or AgentRepository()
         self.skills = skills or SkillRepository()
+        self.mcp: "McpManager | None" = None          # lo conecta la app
         self.context = ContextBuilder(
             self.skills, window_tokens=int(settings.get("context.window_tokens", 128_000) or 128_000),
             compact_ratio=float(settings.get("context.compact_ratio", 0.7)),
@@ -154,7 +158,7 @@ class ChatService:
         """
         memory = self._memory(self.agents.memory_dir_of(agent))
         skills = self.skills.for_project(project_path)
-        return ChatTarget(
+        target = ChatTarget(
             provider_id=agent.provider, model=agent.model, agent_id=agent.id,
             agent_name=agent.name, system="", max_tokens=agent.max_tokens,
             temperature=agent.temperature, tools=list(agent.tools),
@@ -162,6 +166,15 @@ class ChatService:
             budget_daily_usd=agent.budget_daily_usd, color=agent.color,
             project_path=project_path, terminal_tools=terminal,
             extra_context=list(extra_context or []), fallback=list(agent.fallback))
+        manager = self.mcp
+        if manager is not None and agent.mcp:
+            assert target.executor is not None
+
+            def is_private() -> bool:                 # se consulta en cada uso
+                return self.effective_sensitivity(target) == PRIVATE
+            target.executor.loaders.append(lambda cancel: manager.tools_for(
+                agent.mcp, agent.id, project_path, is_private, cancel))
+        return target
 
     # ---------------------------------------------------------------- política
     def effective_sensitivity(self, target: ChatTarget, declared: str = "normal") -> str:

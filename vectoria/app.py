@@ -112,7 +112,12 @@ def main(argv: list[str] | None = None) -> int:
     from .orchestration.taskboard import TaskBoard
     from .tools.sandbox import Sandbox
     sandbox = Sandbox(settings)
-    orchestrator = Orchestrator(chat, TaskBoard(store, bus), Approvals(store, bus), sandbox)
+    approvals = Approvals(store, bus)
+    orchestrator = Orchestrator(chat, TaskBoard(store, bus), approvals, sandbox)
+    from .mcp.manager import McpManager
+    chat.mcp = McpManager(secrets, store, ask=lambda title, detail, cancel, agent:
+                          approvals.request_and_wait("mcp", title, detail, cancel,
+                                                     agent_id=agent))
     # Tareas que quedaron «en curso» si la app se cerró a mitad: vuelven a pendientes.
     store.execute("UPDATE tasks SET status='pending' WHERE status='in_progress'")
 
@@ -135,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     chat.cancel_all()
     orchestrator.shutdown()
     chat.pool.shutdown(wait=True, cancel_futures=True)
+    chat.mcp.shutdown()
     store.audit("app", "app.stop", None, "ok")
     store.close()
     server.close()

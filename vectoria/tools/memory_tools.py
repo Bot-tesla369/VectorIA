@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..agents.base_prompt import UNTRUSTED_CLOSE, wrap_untrusted
 from ..agents.definition import AgentDef
 from ..agents.memory import AgentMemory, AgentMemoryError
 from ..agents.skills import SkillRepository
+from ..providers.base import ToolSpec
 from .registry import TOOLS, IMPLEMENTED_PHASE, validate_args
 
 log = logging.getLogger("vectoria.tools")
@@ -31,6 +34,17 @@ def truncate_result(text: str) -> str:
     return out
 
 
+@dataclass
+class DynamicTool:
+    """Herramienta que no está en el catálogo fijo (servidores MCP)."""
+    spec: ToolSpec
+    handler: Callable[[dict[str, Any]], tuple[bool, str]]
+
+
+# Prepara herramientas dinámicas al empezar a ejecutar: devuelve (herramientas, avisos).
+Loader = Callable[["threading.Event | None"], "tuple[list[DynamicTool], list[str]]"]
+
+
 class ToolExecutor:
     """Ejecuta las herramientas permitidas a un agente. Nunca lanza: devuelve (ok, texto)."""
 
@@ -41,13 +55,34 @@ class ToolExecutor:
         self.skills = skills
         # Herramientas aportadas por el orquestador (Fase 3): create_tasks, submit_result…
         self.handlers = dict(handlers or {})
+        self.loaders: list[Loader] = []
+        self.dynamic: dict[str, DynamicTool] = {}
+
+    def prepare(self, cancel: threading.Event | None = None) -> list[str]:
+        """Carga las herramientas dinámicas (puede tardar: arranca servidores)."""
+        problems: list[str] = []
+        for load in self.loaders:
+            tools, errors = load(cancel)
+            self.dynamic.update({t.spec.name: t for t in tools})
+            problems += errors
+        self.loaders = []
+        return problems
+
+    def spec(self, name: str) -> ToolSpec:
+        return self.dynamic[name].spec if name in self.dynamic else TOOLS[name].spec()
 
     def available(self) -> list[str]:
         """Herramientas del agente que se pueden ejecutar ya (implementadas o inyectadas)."""
-        return [t for t in self.agent.tools if t in TOOLS and
-                (TOOLS[t].phase <= IMPLEMENTED_PHASE or t in self.handlers)]
+        fixed = [t for t in self.agent.tools if t in TOOLS and
+                 (TOOLS[t].phase <= IMPLEMENTED_PHASE or t in self.handlers)]
+        return fixed + list(self.dynamic)
 
     def run(self, name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        if name in self.dynamic:
+            if not isinstance(args, dict) or "_error" in args:
+                return False, f"Argumentos inválidos para «{name}»: se esperaba un objeto JSON."
+            ok, text = self.dynamic[name].handler(args)
+            return ok, truncate_result(text)
         if name not in self.agent.tools:
             return False, f"No tienes permiso para usar «{name}». Herramientas permitidas: " \
                           f"{', '.join(self.agent.tools) or 'ninguna'}."

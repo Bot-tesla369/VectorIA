@@ -19,7 +19,6 @@ from ..providers.pricing import cost_usd
 from ..providers.registry import ConfigError, ProviderConfig, ProviderRegistry
 from ..store import Store
 from ..tools.memory_tools import summarize_args
-from ..tools.registry import TOOLS
 
 if TYPE_CHECKING:
     from ..chat import ChatTarget
@@ -89,8 +88,13 @@ class AgentRuntime:
         partial = partial if partial is not None else []
         max_iter = int(self.settings.get("limits.max_tool_calls_per_task", 25))
         executor = target.executor
-        names = executor.available() if executor is not None else []
-        specs = [TOOLS[n].spec() for n in names]
+        if executor is not None:
+            for problem in executor.prepare(cancel):
+                self.bus.emit(E.AGENT_MESSAGE, agent_id=agent, task_id=task_id,
+                              request_id=request_id, kind="notice", title="MCP", text=problem)
+        if cancel.is_set():
+            raise ProviderError("cancelled")
+        specs = [executor.spec(n) for n in executor.available()] if executor is not None else []
         result = result if result is not None else RunResult()
         texts: list[str] = []
         messages = list(messages)

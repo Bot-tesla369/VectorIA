@@ -16,6 +16,7 @@ log = logging.getLogger("vectoria.approvals")
 KIND_NAMES = {
     "plan": "Plan del orquestador",
     "command": "Ejecutar comando",
+    "mcp": "Herramienta MCP",
     "delete": "Borrar archivos",
     "budget": "Superar presupuesto",
     "review": "Revisión manual",

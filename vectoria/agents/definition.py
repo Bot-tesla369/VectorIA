@@ -57,6 +57,7 @@ class AgentDef:
     color: str = "#ff1744"
     icon: str = ""
     fallback: list[str] = field(default_factory=list)
+    mcp: list[str] = field(default_factory=list)          # servidores MCP que puede usar
     instructions: str = ""
     path: Path | None = None
     extra: dict[str, Any] = field(default_factory=dict)
@@ -80,6 +81,8 @@ class AgentDef:
             fm["icon"] = self.icon
         if self.fallback:
             fm["fallback"] = list(self.fallback)
+        if self.mcp:
+            fm["mcp"] = list(self.mcp)
         fm.update(self.extra)
         return fm
 
@@ -129,7 +132,7 @@ def validate(data: dict[str, Any], body: str, providers: Iterable[str] | None = 
     errors: list[str] = []
     warnings: list[str] = []
     known = {"id", "name", "role", "provider", "model", "temperature", "max_tokens", "tools",
-             "permissions", "budget_daily_usd", "skills", "color", "icon", "fallback"}
+             "permissions", "budget_daily_usd", "skills", "color", "icon", "fallback", "mcp"}
     aid = str(data.get("id") or "").strip()
     if not ID_RE.match(aid):
         errors.append("«id» inválido: minúsculas, números, «-» o «_» (2–32 caracteres).")
@@ -213,6 +216,7 @@ def validate(data: dict[str, Any], body: str, providers: Iterable[str] | None = 
     if not COLOR_RE.match(color):
         errors.append("«color» debe ser un color hexadecimal como #ff1744.")
         color = "#ff1744"
+    mcp = _as_list(data.get("mcp"), "mcp", errors)
     fallback = _as_list(data.get("fallback"), "fallback", errors)
     for fb in fallback:
         if "/" not in fb:
@@ -225,7 +229,7 @@ def validate(data: dict[str, Any], body: str, providers: Iterable[str] | None = 
     return AgentDef(id=aid, name=name, role=role, provider=provider, model=model,
                     temperature=temperature, max_tokens=max_tokens, tools=tools,
                     permissions=perms, budget_daily_usd=budget, skills=agent_skills, color=color,
-                    icon=str(data.get("icon") or ""), fallback=fallback,
+                    icon=str(data.get("icon") or ""), fallback=fallback, mcp=mcp,
                     instructions=body.strip() + "\n", extra=extra), warnings
 
 
