@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import events as E
-from .agents.base_prompt import BASE_SYSTEM
+from .agents.base_prompt import BASE_SYSTEM, wrap_untrusted
 from .agents.context import ContextBuilder
 from .agents.definition import DEFAULT_AGENT, AgentDef, AgentRepository
 from .agents.memory import AgentMemory
@@ -25,6 +25,7 @@ from .agents.skills import SkillRepository
 from .config import Settings
 from .events import EventBus
 from .providers.base import ChatMessage, ProviderError
+from .providers.cli import EFFORTS
 from .providers.pricing import unpriced_note
 from .providers.registry import ConfigError, ProviderConfig, ProviderRegistry
 from .security.policy import PRIVATE, load_project_config, strictest
@@ -73,6 +74,7 @@ class ChatTarget:
     sensitivity: str = "normal"
     fallback: list[str] = field(default_factory=list)   # «proveedor/modelo», en orden
     terminal_tools: tuple[str, ...] = ()
+    effort: str | None = None                            # nivel de razonamiento, si se admite
     extra_context: list[str] = field(default_factory=list)
 
 
@@ -165,7 +167,8 @@ class ChatService:
             executor=ToolExecutor(agent, memory, skills, handlers),
             budget_daily_usd=agent.budget_daily_usd, color=agent.color,
             project_path=project_path, terminal_tools=terminal,
-            extra_context=list(extra_context or []), fallback=list(agent.fallback))
+            extra_context=list(extra_context or []), fallback=list(agent.fallback),
+            effort=agent.extra.get("effort") if agent.extra.get("effort") in EFFORTS else None)
         manager = self.mcp
         if manager is not None and agent.mcp:
             assert target.executor is not None
@@ -233,7 +236,7 @@ class ChatService:
         if kinds:
             self.store.audit("filtro_secretos", "redact", f"{target.provider_id}/{target.model}",
                              "redactado", {"tipos": sorted(set(kinds)), "n": len(kinds)})
-        history = self._history(conversation_id, target.agent_id, target.provider_id)
+        history = self._history(conversation_id, target.agent_id, target.provider_id, clean)
         meta: dict[str, Any] = {"to": target.agent_id}
         if kinds:
             meta["redacted"] = sorted(set(kinds))
@@ -246,19 +249,37 @@ class ChatService:
             self.bus.emit(E.AGENT_MESSAGE, agent_id="sistema", request_id=request_id,
                           kind="notice", text="He ocultado posibles secretos de tu mensaje "
                           f"antes de enviarlo ({', '.join(sorted(set(kinds)))}).")
-        history.append(ChatMessage("user", clean))
         fut = self.pool.submit(self._run, request_id, conversation_id, user_id, history, target,
                                cancel)
         return request_id, fut
 
-    def _history(self, conversation_id: int, agent_id: str, provider_id: str) -> list[ChatMessage]:
-        """Solo los mensajes dirigidos a este agente y sus propias respuestas."""
+    def _history(self, conversation_id: int, agent_id: str, provider_id: str,
+                 new_text: str) -> list[ChatMessage]:
+        """Conversación compartida: lo propio con sus roles, lo de otros agentes como contexto.
+
+        Los mensajes entre el usuario y otros agentes se agrupan, marcados como datos no
+        confiables, delante del siguiente mensaje dirigido a este agente. Así todos saben qué
+        se ha dicho sin romper la alternancia usuario/asistente que exigen los proveedores.
+        """
         rows = self.store.query(
-            "SELECT * FROM (SELECT * FROM messages WHERE conversation_id=? AND ("
-            " (author_type='user' AND COALESCE(json_extract(meta_json,'$.to'), ?)=?)"
-            " OR (author_type='agent' AND agent_id=?)) ORDER BY id DESC LIMIT ?) ORDER BY id",
-            (conversation_id, DEFAULT_AGENT_ID, agent_id, agent_id, HISTORY_LIMIT))
+            "SELECT * FROM (SELECT * FROM messages WHERE conversation_id=? AND "
+            "author_type IN ('user','agent') ORDER BY id DESC LIMIT ?) ORDER BY id",
+            (conversation_id, HISTORY_LIMIT))
         out: list[ChatMessage] = []
+        others: list[str] = []
+
+        def name(aid: str) -> str:
+            agent = self.agents.get(aid)
+            return agent.name if agent else aid
+
+        def with_context(text: str) -> str:
+            if not others:
+                return text
+            block = wrap_untrusted("\n\n".join(others), "conversación con otros agentes")
+            others.clear()
+            return ("Contexto: mensajes del chat compartido entre el usuario y otros agentes "
+                    "desde tu última intervención.\n" + block + "\n\nMensaje para ti:\n" + text)
+
         for r in rows:
             try:
                 meta = json.loads(r["meta_json"] or "{}")
@@ -267,13 +288,20 @@ class ChatService:
             if meta.get("error") or (meta.get("cancelled") and not r["content"]):
                 continue
             if r["author_type"] == "user":
-                out.append(ChatMessage("user", r["content"]))
-            else:
+                to = meta.get("to") or DEFAULT_AGENT_ID
+                if to == agent_id:
+                    out.append(ChatMessage("user", with_context(r["content"])))
+                else:
+                    others.append(f"Usuario → @{to}: {r['content']}")
+            elif r["agent_id"] == agent_id:
                 raw = meta.get("raw") if meta.get("provider") == provider_id else None
                 out.append(ChatMessage("assistant", r["content"], raw=raw,
                                        raw_provider=meta.get("provider")))
+            else:
+                others.append(f"{name(r['agent_id'])} (@{r['agent_id']}): {r['content']}")
         while out and out[0].role != "user":
             out.pop(0)
+        out.append(ChatMessage("user", with_context(new_text)))
         return out
 
     def _run(self, request_id: str, conversation_id: int, user_msg_id: int,

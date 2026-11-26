@@ -85,6 +85,20 @@ class MainWindowSmokeTest(TempHomeTestCase):
         _app.processEvents()
         return win
 
+    def test_model_and_effort_commands(self):
+        win = self._window()
+        win.on_send("/modelo @claude opus")
+        win.on_send("/esfuerzo @chatgpt high")
+        win.on_send("/esfuerzo @chatgpt turbo")
+        agents = self.chat.agents
+        self.assertEqual(agents.get("claude").model, "opus")
+        self.assertEqual(agents.get("chatgpt").extra.get("effort"), "high")
+        self.assertIn("effort: high", agents.read_text("chatgpt"))
+        win.on_send("/esfuerzo @chatgpt default")
+        self.assertNotIn("effort", agents.get("chatgpt").extra)
+        win.on_send("/modelo @claude")                    # solo muestra opciones
+        self.assertEqual(agents.get("claude").model, "opus")
+
     def test_open_navigate_close(self):
         win = self._window()
         for key in ("office", "tasks", "console", "agents", "skills", "mcp", "plugins", "providers",

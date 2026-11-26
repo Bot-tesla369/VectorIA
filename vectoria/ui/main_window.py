@@ -17,6 +17,7 @@ from ..orchestration.router import route, chain_request
 from ..config import Settings
 from ..events import Event, EventBus
 from ..providers.base import ProviderError
+from ..providers.cli import EFFORTS
 from ..providers.pricing import format_cost, format_total, unpriced_note
 from ..providers.registry import ProviderRegistry
 from ..tools.registry import CHAT_READ_TOOLS
@@ -508,6 +509,8 @@ class MainWindow(QMainWindow):
             else:
                 plan = tasks[-1].plan_id or ""
                 self.chat.add_message("system", "Plan", self.orch.board.summary(plan))
+        elif cmd in ("/modelo", "/esfuerzo"):
+            self._configure_agent(cmd, text.split()[1:])
         elif cmd == "/limpiar":
             self.chat.clear()
         elif cmd == "/detener":
@@ -534,6 +537,45 @@ class MainWindow(QMainWindow):
         else:
             lines = "\n".join(f"- `{c}` — {d}" for c, d in SLASH_COMMANDS.items())
             self.chat.add_message("system", "VectorIA", f"Comando desconocido `{cmd}`. Disponibles:\n\n{lines}")
+
+    def _configure_agent(self, cmd: str, args: list[str]) -> None:
+        """``/modelo [@agente] <modelo>`` y ``/esfuerzo [@agente] <nivel|default>``."""
+        title = "Modelo" if cmd == "/modelo" else "Esfuerzo"
+        agent = self.active_agent()
+        if args and args[0].startswith("@"):
+            agent = self.agents.get(args.pop(0)[1:])
+        if agent is None:
+            self.chat.add_message("error", title, "No existe ese agente.")
+            return
+        cfg = self.registry.get(agent.provider)
+        current = agent.model if cmd == "/modelo" else agent.extra.get("effort", "default")
+        if not args:
+            options = (cfg.suggested_models if cfg else []) if cmd == "/modelo" else ["default", *EFFORTS]
+            self.chat.add_message("system", title, f"**{agent.name}** usa `{current or '—'}`.\n\n"
+                                  f"Opciones: {', '.join(f'`{o}`' for o in options)}\n\n"
+                                  f"Uso: `{cmd} @{agent.id} <valor>`")
+            return
+        value = args[0]
+        if cmd == "/modelo":
+            agent.model = value
+        elif value == "default":
+            agent.extra.pop("effort", None)
+        elif value in EFFORTS:
+            agent.extra["effort"] = value
+        else:
+            self.chat.add_message("error", title, f"Niveles: default, {', '.join(EFFORTS)}.")
+            return
+        try:
+            saved, _ = self.chat_service.agents.save(
+                agent, providers=[c.id for c in self.registry.all()])
+        except AgentError as e:
+            self.reload_agents()                     # descarta el cambio en memoria
+            self.chat.add_message("error", title, "\n".join(e.errors))
+            return
+        self.store.audit("usuario", f"agent.{cmd[1:]}", agent.id, "ok", {"value": value})
+        self.reload_agents()
+        self.chat.add_message("system", title, f"**{saved.name}** → `{value}`. Se aplica desde "
+                              "el próximo mensaje.")
 
     def stop_all(self) -> None:
         self.bus.emit(events.STOP_ALL)

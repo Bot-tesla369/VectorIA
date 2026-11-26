@@ -19,7 +19,7 @@ from ..security.secrets import SecretStore
 from .anthropic import AnthropicProvider
 from .base import REGIONS, Provider
 from .mock import MockProvider
-from .cli import CliProvider
+from .cli import CliProvider, known_models
 from .openai_compat import OpenAICompatProvider
 from .pricing import Price, parse_price
 
@@ -229,6 +229,9 @@ def validate(pid: str, raw: dict[str, Any], builtin: bool = False) -> ProviderCo
     suggested = raw.get("suggested_models") or []
     if not isinstance(suggested, list):
         raise ConfigError(f"«{pid}»: «suggested_models» debe ser una lista.")
+    if ptype == "cli":
+        # Los modelos del plan se descubren en cada carga; los añadidos a mano se conservan.
+        suggested = list(dict.fromkeys([*known_models(pid), *map(str, suggested)]))
     return ProviderConfig(
         id=pid, name=str(raw.get("name") or pid), type=ptype, base_url=base_url, region=region,
         enabled=bool(raw.get("enabled", True)), needs_key=needs_key,

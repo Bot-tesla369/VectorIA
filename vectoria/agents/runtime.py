@@ -116,7 +116,8 @@ class AgentRuntime:
         while True:
             req = ChatRequest(model=current.model, system=system, messages=list(messages),
                               tools=specs, max_tokens=target.max_tokens,
-                              temperature=target.temperature)
+                              temperature=target.temperature,
+                              effort=target.effort if cfg.type in ("cli", "anthropic") else None)
             self.guard(current, cfg)
             emitted = len(partial)
             result.provider_id, result.model = cfg.id, current.model

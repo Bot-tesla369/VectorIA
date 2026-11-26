@@ -2,7 +2,7 @@
 
 Lee esto, [REGLAS.md](REGLAS.md) y **solo tu tarea** en [TAREAS.md](TAREAS.md).
 
-**Turno: Claude** · rama `consolidacion-c02` · `main` sin fusionar
+**Turno: ChatGPT** · rama `consolidacion-c02` · `main` sin fusionar
 
 ## Objetivo (Daniel, 2026-11-25)
 Experimentar con modelos de código abierto por API local. Solo lo básico: **agentes, APIs, MCP,
@@ -19,14 +19,15 @@ Referencias compartidas: [repositorios, arquitectura y precios API](REFERENCIAS.
 | Plugins desde GitHub o carpeta | ✅ T-032 implementada; descarga real sin verificar |
 | Claude Code + Codex por terminal | Implementados C1–C4; piloto real T-039 pendiente |
 
-## Último relevo · Codex · 2026-11-26
-- C1–C4 implementadas: `@claude`, `@chatgpt`, Consola y `/cadena @claude @chatgpt …`.
-- Herramientas por AgentRuntime, plan aprobado, worktree y revisión; ver PLAN-CLI.
-- Ejecutables y sesiones Pro/ChatGPT detectados; inferencia real y KDE manual pendientes.
-- Suite: 227 pruebas OK, 1 omitida (imagen Podman ausente); UI offscreen inspeccionada.
-- Código y pruebas: `ca3ea59`; sin push, instalación ni imagen construida.
-- Siguiente: T-039 con Daniel; no sustituir el piloto por más simulaciones.
-- Prompt para Claude: «Lee ESTADO, REGLAS y T-039; valida con Daniel los CLI reales y documenta el resultado».
+## Último relevo · Claude · 2026-11-26
+- Piloto con Daniel: Claude respondió; Codex falló (no estaba en PATH) y no había continuidad.
+- Codex se localiza en `/usr/lib/chatgpt/resources/codex` (app ChatGPT); sesión verificada sin PATH.
+- Chat compartido: cada agente recibe lo dicho por los demás como `wrap_untrusted` antes de su mensaje.
+- Modelos de Claude Code (`fable/opus/sonnet/haiku`) y de Codex (de `models_cache.json`, no `auth.json`)
+  en el selector; `/modelo @agente x` y `/esfuerzo @agente nivel` (→ `--model`, `--effort`).
+- Suite: 230 OK, 1 omitida. Inferencia real tras el cambio: **sin probar**.
+- Prompt para ChatGPT: «Lee ESTADO, REGLAS y T-039; repite con Daniel @asistente → @claude → @chatgpt
+  y la cadena; corrige lo que falle».
 
 ## Decisiones nuevas de Daniel
 - **D-028** Integrar Claude Code y Codex con los planes, sin API: [PLAN-CLI.md](PLAN-CLI.md).

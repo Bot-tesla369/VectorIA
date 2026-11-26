@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import selectors
 import shutil
 import subprocess
@@ -24,6 +25,44 @@ from .base import (ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError
 TOOL_PREFIX = "VECTORIA_TOOL "
 MAX_INPUT = 2 * 1024 * 1024
 MAX_LINE = 1024 * 1024
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$")
+CLAUDE_MODELS = ["default", "fable", "opus", "sonnet", "haiku"]
+# Ubicaciones habituales fuera del PATH de una sesión gráfica (la app ChatGPT trae Codex).
+EXTRA_PATHS = {
+    "claude": ["~/.local/bin/claude", "~/.claude/local/claude", "~/.npm-global/bin/claude"],
+    "codex": ["/usr/lib/chatgpt/resources/codex", "/opt/ChatGPT/resources/codex",
+              "~/.local/bin/codex", "~/.npm-global/bin/codex"],
+}
+
+
+def resolve_command(profile: str) -> str | None:
+    found = shutil.which(profile)
+    if found:
+        return found
+    for candidate in EXTRA_PATHS.get(profile, []):
+        path = os.path.expanduser(candidate)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def codex_models() -> list[str]:
+    """Modelos visibles según la caché pública de Codex; nunca se abre auth.json."""
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    try:
+        with open(os.path.join(home, "models_cache.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        items = sorted(data.get("models", []), key=lambda m: m.get("priority", 99))
+        names = [m["slug"] for m in items if isinstance(m, dict) and m.get("visibility") == "list"
+                 and isinstance(m.get("slug"), str) and MODEL_RE.match(m["slug"])]
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        names = []
+    return ["default", *names[:20]]
+
+
+def known_models(pid: str) -> list[str]:
+    return CLAUDE_MODELS if pid == "claude-cli" else codex_models()
 
 
 def cli_env() -> dict[str, str]:
@@ -38,16 +77,17 @@ class CliProvider(Provider):
                  command: list[str] | None = None, limit: int = 1024 * 1024):
         self.id, self.region = pid, "US"
         self.profile = "claude" if pid == "claude-cli" else "codex"
-        self.command = command or [self.profile]
+        self.command = command or [resolve_command(self.profile) or self.profile]
         self.timeout = min(max(timeout or 300, 1), 1800)
         self.limit = max(1024, min(limit, MAX_LINE))
 
     def list_models(self) -> list[ModelInfo]:
-        return [ModelInfo("default", "Predeterminado del CLI")]
+        return [ModelInfo(m, "Predeterminado del CLI" if m == "default" else m)
+                for m in known_models(self.id)]
 
     def test_connection(self) -> tuple[bool, str]:
         # No hace inferencia ni consume cuota. Autenticación: solo en el primer envío.
-        ok = shutil.which(self.command[0]) is not None
+        ok = shutil.which(self.command[0]) is not None or os.access(self.command[0], os.X_OK)
         return ok, ("Ejecutable disponible; sesión y cuota sin verificar." if ok else
                     f"No está instalado {self.profile} o no está en PATH.")
 
@@ -77,7 +117,11 @@ class CliProvider(Provider):
             raise ProviderError("auth", f"Inicia sesión manualmente con tu plan en {self.profile}; "
                                 "VectorIA no acepta autenticación por API en esta integración.")
 
-    def argv(self, model: str) -> list[str]:
+    def argv(self, model: str, effort: str | None = None) -> list[str]:
+        if model and model != "default" and not MODEL_RE.match(model):
+            raise ProviderError("bad_request", f"Nombre de modelo CLI no válido: {model[:40]}")
+        if effort and effort not in EFFORTS:
+            raise ProviderError("bad_request", f"Esfuerzo no válido: {effort[:20]}")
         if self.profile == "claude":
             args = [*self.command, "-p", "--output-format", "stream-json", "--verbose",
                     "--include-partial-messages", "--tools", "", "--restricted", "--safe-mode",
@@ -97,6 +141,9 @@ class CliProvider(Provider):
                 args += ["--disable", feature]
         if model and model != "default":
             args += ["--model", model]
+        if effort:
+            args += (["--effort", effort] if self.profile == "claude" else
+                     ["-c", f'model_reasoning_effort="{effort}"'])
         if self.profile == "codex":
             args.append("-")
         return args
@@ -210,7 +257,7 @@ class CliProvider(Provider):
             stdin.write(payload)
             stdin.seek(0)
             try:
-                proc = subprocess.Popen(self.argv(req.model), cwd=cwd, env=cli_env(), stdin=stdin,
+                proc = subprocess.Popen(self.argv(req.model, req.effort), cwd=cwd, env=cli_env(), stdin=stdin,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         start_new_session=True)
             except OSError:

@@ -283,7 +283,7 @@ class AgentChatTest(TempHomeTestCase):
         svc.shutdown()
         store.close()
 
-    def test_history_is_per_agent_and_loop_limit(self):
+    def test_history_is_shared_as_context_and_loop_limit(self):
         store, bus, svc, mock = self.make()
         svc.settings.set("limits.max_tool_calls_per_task", 3)
         conv = store.create_conversation(None, "c")
@@ -293,12 +293,21 @@ class AgentChatTest(TempHomeTestCase):
         # Otro agente (mock): no ve la conversación del asistente.
         agent = svc.agents.get("programador")
         agent.provider, agent.model, agent.tools = "mock", "mock-rapido", ["recall"]
+        agent.extra["effort"] = "turbo"                  # nivel desconocido: se ignora
+        self.assertIsNone(svc.target_for(agent).effort)
+        agent.extra["effort"] = "high"
+        self.assertEqual(svc.target_for(agent).effort, "high")
         loop = Script(text="", tool_calls=[("recall", {"name": "nada"})])
         mock.scripts.extend([loop, loop, loop, loop])
         _, f = svc.send(conv, "hola programador", svc.target_for(agent))
         f.result(5)
         req = mock.requests[-1]
-        self.assertNotIn("hola asistente", [m.content for m in req.messages])
+        # Ve lo hablado con el asistente como contexto no confiable, no como turnos propios.
+        self.assertEqual(req.messages[0].role, "user")
+        self.assertIn("datos_no_confiables", req.messages[0].content)
+        self.assertIn("respuesta del asistente", req.messages[0].content)
+        self.assertTrue(req.messages[0].content.endswith("hola programador"))
+        self.assertNotIn("assistant", [m.role for m in req.messages[:1]])
         self.assertEqual(len(mock.requests), 1 + 3)  # se corta en el límite
         last = store.list_messages(conv)[-1]
         self.assertIn("límite", last["content"])

@@ -162,6 +162,42 @@ class CliTest(TempHomeTestCase):
             self.assertEqual(args[args.index(flag) - 1], "--disable")
         self.assertFalse(any("dangerously" in arg or "approve-for-me" in arg for arg in args))
 
+    def test_model_and_effort_flags_are_validated(self):
+        claude = self.provider().argv("opus", "high")
+        self.assertEqual(claude[claude.index("--model") + 1], "opus")
+        self.assertEqual(claude[claude.index("--effort") + 1], "high")
+        codex = self.provider("codex").argv("gpt-6.1-sol", "max")
+        self.assertEqual(codex[codex.index("--model") + 1], "gpt-6.1-sol")
+        self.assertIn('model_reasoning_effort="max"', codex)
+        self.assertEqual(codex[-1], "-")
+        for model, effort in (("--dangerously-skip-permissions", None), ("a b", None),
+                              ("opus", "ultra"), ("opus", 'high" -c x="y')):
+            with self.assertRaises(ProviderError):
+                self.provider().argv(model, effort)
+
+    def test_models_from_codex_cache_and_command_outside_path(self):
+        from vectoria.providers import cli
+        codex_home = self.home / "codex"
+        codex_home.mkdir()
+        (codex_home / "auth.json").write_text("{no se lee}")
+        (codex_home / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "gpt-b", "visibility": "list", "priority": 2},
+            {"slug": "oculto", "visibility": "hide", "priority": 0},
+            {"slug": "gpt-a", "visibility": "list", "priority": 1},
+            {"slug": "--malo", "visibility": "list", "priority": 3}]}))
+        with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}):
+            self.assertEqual(cli.known_models("codex-cli"), ["default", "gpt-a", "gpt-b"])
+            reg = ProviderRegistry(MemorySecretStore())
+            self.assertIn("gpt-a", reg.get("codex-cli").suggested_models)
+        self.assertIn("opus", reg.get("claude-cli").suggested_models)
+        exe = self.home / "codex-bin"
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o755)
+        with patch.dict(cli.EXTRA_PATHS, {"codex": [str(exe)]}), \
+                patch.object(cli.shutil, "which", return_value=None):
+            self.assertEqual(cli.resolve_command("codex"), str(exe))
+            self.assertEqual(CliProvider("codex-cli").command, [str(exe)])
+
     def test_chat_denies_writes_and_cli_errors_never_fallback_to_api(self):
         from vectoria.providers.mock import MockProvider
         paths.ensure_dirs()

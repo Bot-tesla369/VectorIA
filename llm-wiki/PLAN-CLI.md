@@ -24,8 +24,10 @@ herramientas con `VECTORIA_TOOL {"name":…, "arguments":…}`. El catálogo, pe
 rutas, aprobación y ejecución pertenecen al `AgentRuntime` existente. Los comandos solicitados
 van a Podman y las escrituras al worktree. No se ha añadido un permiso para shell en el host.
 
-La continuidad usa el historial que ya filtra VectorIA por conversación y agente: **sin
-`--resume`** ni persistencia de sesiones CLI. Evita mezclar contextos o permisos y cargar
+La continuidad usa el historial de la conversación, **compartido** (Claude, 2026-11-26): los
+turnos propios con su rol y lo hablado con otros agentes, envuelto como datos no confiables,
+delante del siguiente mensaje. **Sin `--resume`** ni persistencia de sesiones CLI. Modelo y
+esfuerzo: selector del chat, `/modelo` y `/esfuerzo` (campo `effort` en `AGENT.md`). Evita mezclar contextos o permisos y cargar
 configuraciones anteriores, pero vuelve a enviar contexto y consume cuota. Claude no ejecuta
 herramientas nativas de lectura: usa `read_file`, `list_dir` y `search_text` de VectorIA.
 El veredicto también usa las herramientas existentes `approve`/`request_changes`, en lugar de

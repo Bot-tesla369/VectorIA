@@ -15,6 +15,8 @@ SLASH_COMMANDS = {
     "/detener": "Detiene a todos los agentes",
     "/equipo": "Muestra el estado del equipo",
     "/coste": "Muestra el coste de hoy",
+    "/modelo": "Ver o cambiar el modelo: /modelo @claude opus",
+    "/esfuerzo": "Nivel de razonamiento (Claude Code, Codex, Anthropic): /esfuerzo @chatgpt high",
     "/limpiar": "Limpia la vista del chat",
 }
 

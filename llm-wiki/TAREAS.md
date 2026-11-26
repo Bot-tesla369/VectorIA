@@ -41,13 +41,15 @@ Código y pruebas: `ca3ea59` (Codex, 2026-11-26). Suite final: 227 pruebas OK, 1
 | T-036 | C2 panel Consola | Implementada; filtro/límite/navegación offscreen comprobados |
 | T-037 | C3 `@chatgpt` (Codex) | Implementada; ejecutable y sesión ChatGPT detectados |
 | T-038 | C4 cadena plan → ejecuta → valida | Flujo completo con cambios y merge simulado probado |
-| T-039 | Piloto CLI real y revisión de la integración | Claude con Daniel; P1 |
+| T-039 | Piloto CLI real y revisión de la integración | ChatGPT con Daniel; P1 · 1.ª ronda hecha |
 
 T-039: seguir «Comprobaciones y pasos indispensables» de PLAN-CLI. Una pregunta por agente,
 cadena en repo desechable, interrupción en KDE y permisos efectivos de los CLI reales.
 Sin instalación ni inferencia automatizada por iniciativa propia; no declarar producción
 validada solo por los fixtures. Verificar también el límite del plan y cualquier error de
 protocolo JSON. No restaurar las credenciales ni habilitar herramientas nativas para resolverlo.
+1.ª ronda (Claude): Codex fuera de PATH, sin continuidad entre agentes y sin elegir modelo →
+corregido; falta repetir la prueba real.
 
 ## Claude — después
 | ID | Tarea | Prio |
