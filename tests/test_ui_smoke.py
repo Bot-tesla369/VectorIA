@@ -90,6 +90,12 @@ class MainWindowSmokeTest(TempHomeTestCase):
         self.assertTrue(win.tab_btns["chat"].isChecked())
 
         # MCP: pegar el ejemplo, guardar y dar acceso a un agente (sin ejecutar nada).
+        # Modelo local en todos los agentes (la confirmación se prueba aparte).
+        self.assertEqual(win.apply_model_to_agents("ollama", "modelo-local"),
+                         len(self.chat.agents.list()))
+        self.assertEqual({(a.provider, a.model) for a in self.chat.agents.list()},
+                         {("ollama", "modelo-local")})
+        win.apply_model_to_agents("mock", "mock-rapido")
         view = win.mcp_view
         view.insert_example()
         view.save()

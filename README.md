@@ -4,8 +4,45 @@ Plataforma **local** de orquestación multiagente para Linux (KDE Plasma 6). Var
 distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen, Ollama…) trabajan como un
 equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada.
 
-> **Estado:** beta · Fases 0–5 hechas (hasta la oficina virtual). Pendiente: Fase 6 (extras:
-> dictado, MCP, plugins, `web_fetch`, exportar equipos, historial con búsqueda).
+> **Estado:** beta · agentes, APIs, skills, proyectos en carpetas y MCP. En construcción:
+> importar plugins desde GitHub.
+
+## Empezar con modelos locales
+
+1. Instala y arranca Ollama, y descarga un modelo:
+
+   ```bash
+   sudo dnf install ollama
+   ```
+   ```bash
+   ollama serve
+   ```
+   ```bash
+   ollama pull qwen3.5:4b
+   ```
+
+   Si el modelo pide una versión más nueva que la de Fedora, usa el instalador de ollama.com.
+
+2. En VectorIA: **APIs → Ollama → Cargar modelos**, elige uno y pulsa **Usar este modelo en
+   todos los agentes**.
+3. Abre una carpeta como proyecto (barra lateral) y escribe al orquestador.
+
+LM Studio, llama.cpp o vLLM: **APIs → Añadir proveedor** con su URL `http://localhost:…/v1`,
+región `LOCAL` y sin clave. Los modelos pequeños pueden fallar al usar herramientas.
+
+## MCP
+
+**MCP** → pega la configuración `mcpServers` (hay un ejemplo), **Guardar** → selecciona el
+servidor y **Activar** → en **Agentes**, márcalo en «Servidores MCP». Los servidores se
+ejecutan en tu equipo con tus permisos: cada herramienta pide permiso la primera vez, en
+proyectos privados solo se usan los que lleven `"allowInPrivate": true`, y los secretos se
+escriben como `${secret:nombre}` (se guardan en el llavero). `${projectDir}` es la carpeta
+del proyecto.
+
+## Ver los cambios mientras se desarrolla
+
+Puedes tenerla abierta: cuando cambia el código aparece **↻ Hay cambios · Reiniciar**
+(`Ctrl+Shift+R`). Si mueves la carpeta, vuelve a ejecutar `./install.sh`.
 
 ## Requisitos
 

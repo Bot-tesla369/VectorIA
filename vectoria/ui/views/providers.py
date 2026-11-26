@@ -68,6 +68,7 @@ class ProviderDetail(QWidget):
     """Panel de edición de un proveedor."""
 
     changed = pyqtSignal(str)
+    use_everywhere = pyqtSignal(str, str)          # proveedor, modelo
 
     def __init__(self, registry: ProviderRegistry, store: Store, parent: QWidget | None = None):
         super().__init__(parent)
@@ -138,6 +139,10 @@ class ProviderDetail(QWidget):
         self.load_models.clicked.connect(self.fetch_models)
         mrow.addWidget(self.load_models)
         cl.addRow("Modelo por defecto", self._wrap(mrow))
+        self.use_all = button("Usar este modelo en todos los agentes", "Primary",
+                              tip="Cambia proveedor y modelo de todos tus agentes")
+        self.use_all.clicked.connect(self._use_everywhere)
+        cl.addRow("", self.use_all)
         self.budget = QDoubleSpinBox()
         self.budget.setRange(0, 10_000)
         self.budget.setDecimals(2)
@@ -371,6 +376,16 @@ class ProviderDetail(QWidget):
 
         run_async(provider.test_connection, done, fail)
 
+    def _use_everywhere(self) -> None:
+        if self.cfg is None:
+            return
+        model = self.default_model.currentText().strip()
+        if not model:
+            self.test_result.setText("✗ Elige o escribe un modelo primero (Cargar modelos).")
+            return
+        self.save()                     # URL y modelo elegidos quedan guardados
+        self.use_everywhere.emit(self.cfg.id, model)
+
     def fetch_models(self) -> None:
         provider = self._provider_for_test()
         if provider is None:
@@ -421,6 +436,7 @@ class ProviderDetail(QWidget):
 
 class ProvidersView(QWidget):
     providers_changed = pyqtSignal()
+    use_everywhere = pyqtSignal(str, str)
 
     def __init__(self, registry: ProviderRegistry, store: Store, parent: QWidget | None = None):
         super().__init__(parent)
@@ -454,6 +470,7 @@ class ProvidersView(QWidget):
 
         self.detail = ProviderDetail(registry, store)
         self.detail.changed.connect(self._on_changed)
+        self.detail.use_everywhere.connect(self.use_everywhere)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.detail)

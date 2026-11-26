@@ -318,6 +318,17 @@ class AgentRepository:
     def save(self, agent: AgentDef, **kw: Any) -> tuple[AgentDef, list[str]]:
         return self.save_text(agent.to_markdown(), **kw)
 
+    def use_model(self, provider: str, model: str) -> int:
+        """Pone a todos los agentes visibles a usar un mismo modelo (para experimentar).
+
+        Quita las reservas: ningún agente acaba en otro proveedor sin que lo elijas.
+        """
+        agents = self.list()
+        for agent in agents:
+            agent.provider, agent.model, agent.fallback = provider, model, []
+            self.save(agent)
+        return len(agents)
+
     def memory_dir(self, agent_id: str) -> Path:
         agent = self.get(agent_id)
         return self.memory_dir_of(agent) if agent else self.root / agent_id / "memory"

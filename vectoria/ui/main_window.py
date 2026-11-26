@@ -161,6 +161,7 @@ class MainWindow(QMainWindow):
         self._add_view("office", self.office)
         self.providers_view = ProvidersView(registry, store)
         self.providers_view.providers_changed.connect(self._providers_changed)
+        self.providers_view.use_everywhere.connect(self.use_model_everywhere)
         self._add_view("providers", self.providers_view)
         if chat.mcp is not None:
             self.mcp_view = McpView(chat.mcp, self._project_path)
@@ -362,6 +363,29 @@ class MainWindow(QMainWindow):
         self.store.audit("usuario", "agent.model", agent_id, "ok", {"provider": provider,
                                                                     "model": model})
         self.refresh_team()
+
+    def use_model_everywhere(self, provider: str, model: str) -> None:
+        answer = QMessageBox.question(
+            self, "Usar en todos los agentes",
+            f"Todos los agentes pasarán a usar {provider}/{model} y se quitarán sus "
+            "proveedores de reserva. ¿Continuar?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            count = self.apply_model_to_agents(provider, model)
+        except (AgentError, OSError) as e:
+            QMessageBox.warning(self, "No se pudo cambiar", str(e))
+            return
+        self.go("chat")
+        self.chat.add_message("system", "Agentes",
+                              f"{count} agentes usan ahora `{provider}/{model}`.")
+
+    def apply_model_to_agents(self, provider: str, model: str) -> int:
+        count = self.chat_service.agents.use_model(provider, model)
+        self.store.audit("usuario", "agents.use_model", f"{provider}/{model}", "ok",
+                         {"agentes": count})
+        self.reload_agents()
+        return count
 
     def _providers_changed(self) -> None:
         self.reload_agents()
