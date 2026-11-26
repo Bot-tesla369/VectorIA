@@ -52,7 +52,7 @@ class ChatMessage:
     raw_provider: str | None = None
     # Campos que el mismo proveedor y modelo exigen recibir de vuelta mientras dura el ciclo
     # de herramientas. Solo viven en memoria: no se guardan en la base ni en eventos.
-    replay: dict[str, str] | None = field(default=None, repr=False)
+    replay: dict[str, Any] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -83,7 +83,7 @@ class ChatResponse:
     model: str = ""
     raw_content: Any = None              # bloques originales para reenviar al mismo proveedor
     reasoning: str = ""                  # razonamiento visible (ver ``replay``)
-    replay: dict[str, str] | None = field(default=None, repr=False)   # ver ChatMessage
+    replay: dict[str, Any] | None = field(default=None, repr=False)   # ver ChatMessage
 
     def to_message(self, provider_id: str) -> ChatMessage:
         return ChatMessage(role="assistant", content=self.text, tool_calls=list(self.tool_calls),

@@ -7,6 +7,8 @@ Ollama. Las rarezas de cada uno se configuran en ``providers.yaml``:
   (Qwen/Model Studio), con su propio formato y paginado.
 - ``replay_reasoning: true``: al continuar tras una herramienta se devuelve el
   ``reasoning_content`` recibido (Kimi). Solo al mismo proveedor y modelo, y sin guardarlo.
+- Campos añadidos a una llamada a herramienta (la firma ``thought_signature`` de Gemini,
+  obligatoria desde Gemini 3) se devuelven igual, con las mismas condiciones.
 """
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ log = logging.getLogger("vectoria.providers.openai")
 
 KeyGetter = Callable[[], "str | None"]
 
+TOOL_EXTRAS = ("extra_content", "thought_signature")
 DASHSCOPE_MODELS_PATH = "/api/v1/models"
 DASHSCOPE_PAGE_SIZE = 100
 DASHSCOPE_MAX_PAGES = 50
@@ -55,8 +58,12 @@ def _messages_to_openai(system: str, messages: list[ChatMessage],
             if msg["content"] is None and not m.tool_calls:
                 msg["content"] = ""
             if replay_to and m.replay and (m.raw_provider, m.replay.get("model")) == replay_to:
-                msg["content"] = m.content          # tal como llegó (cadena, no ``null``)
-                msg["reasoning_content"] = m.replay["reasoning_content"]
+                if "reasoning_content" in m.replay:
+                    msg["content"] = m.content      # tal como llegó (cadena, no ``null``)
+                    msg["reasoning_content"] = m.replay["reasoning_content"]
+                extras = m.replay.get("tool_extras", {})
+                for call in msg.get("tool_calls", []):
+                    call.update(extras.get(call["id"], {}))
             out.append(msg)
         else:
             out.append({"role": "user", "content": m.content})
@@ -115,7 +122,7 @@ class OpenAICompatProvider(Provider):
             "model": req.model,
             "messages": _messages_to_openai(
                 req.system, req.messages,
-                (self.id, req.model) if self.replay_reasoning else None),
+                (self.id, req.model)),
             "stream": True,
             self.max_tokens_field: req.max_tokens,
         })
@@ -202,7 +209,11 @@ class OpenAICompatProvider(Provider):
                         on_token(piece)
                 for tc in delta.get("tool_calls") or []:
                     idx = int(tc.get("index", len(calls)))
-                    slot = calls.setdefault(idx, {"id": "", "name": "", "args": ""})
+                    held = calls.get(idx)
+                    if held and tc.get("id") and held["id"] and tc["id"] != held["id"]:
+                        idx = max(calls) + 1        # otra llamada con el mismo índice
+                    slot = calls.setdefault(idx, {"id": "", "name": "", "args": "", "extra": {}})
+                    slot["extra"].update({k: tc[k] for k in TOOL_EXTRAS if k in tc})
                     if tc.get("id"):
                         slot["id"] = tc["id"]
                     fn = tc.get("function") or {}
@@ -217,12 +228,17 @@ class OpenAICompatProvider(Provider):
                       for i, c in sorted(calls.items())]
         stop_map = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens",
                     "content_filter": "refusal"}
-        replay = None
+        replay: dict[str, Any] = {}
         if self.replay_reasoning and (thought := "".join(replayable)):
-            replay = {"model": model, "reasoning_content": thought}     # modelo pedido
+            replay["reasoning_content"] = thought
+        extras = {call.id: slot["extra"] for call, (_, slot)
+                  in zip(tool_calls, sorted(calls.items())) if slot["extra"]}
+        if extras:
+            replay["tool_extras"] = extras
         return ChatResponse(text="".join(text), tool_calls=tool_calls, usage=usage,
                             stop_reason=stop_map.get(stop, stop or "end_turn"), model=resp_model,
-                            reasoning="".join(reasoning), replay=replay)
+                            reasoning="".join(reasoning),
+                            replay={"model": model, **replay} if replay else None)  # modelo pedido
 
     # ---------------------------------------------------------------- modelos
     def list_models(self) -> list[ModelInfo]:
