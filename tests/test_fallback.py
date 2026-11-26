@@ -125,6 +125,44 @@ class FallbackTest(TempHomeTestCase):
         self.assertEqual(len(self.us.requests), 0)
         self.assertEqual(msg["content"], "a medias")
 
+    def reserve_cut(self, kind="server"):
+        """El principal falla sin texto; la reserva emite algo y se interrumpe."""
+        class ReserveCut(MockProvider):
+            def chat(self, req, on_token, cancel, on_reasoning=None):
+                on_token("parcial-B")
+                raise ProviderError(kind, "cortado")
+        self.primary.scripts.append(Script(error="server"))
+        self.registry._instances["openai"] = ReserveCut("openai", region="US", delay=0)
+        return self.send(["openai/modelo-b"])
+
+    def assert_attributed_to_reserve(self, msg):
+        self.assertEqual(msg["content"], "parcial-B")
+        self.assertIn('"provider": "openai"', msg["meta_json"])
+        self.assertIn('"model": "modelo-b"', msg["meta_json"])
+        event = [e for e in self.events if e.type == E.AGENT_MESSAGE
+                 and e.payload.get("kind") in ("error", "cancelled")][-1].payload
+        self.assertEqual((event["provider"], event["model"]), ("openai", "modelo-b"))
+        self.assertEqual(self.audits("chat")[-1]["target"], "openai/modelo-b")
+
+    def test_error_after_fallback_names_the_reserve(self):
+        self.assert_attributed_to_reserve(self.reserve_cut("server"))
+
+    def test_cancel_after_fallback_names_the_reserve(self):
+        self.assert_attributed_to_reserve(self.reserve_cut("cancelled"))
+
+    def test_error_without_fallback_names_the_primary(self):
+        self.registry._instances["mock"] = CutOff(delay=0)
+        msg = self.send([])
+        self.assertIn('"provider": "mock"', msg["meta_json"])
+        self.assertEqual(self.audits("chat")[-1]["target"], "mock/mock-rapido")
+
+    def test_segments_of_different_providers_are_listed(self):
+        self.primary.scripts.extend([
+            Script(text="de A", tool_calls=[("recall", {"name": "x"})]), Script(error="server")])
+        self.us.scripts.append("de B")
+        msg = self.send(["openai/modelo-b"])
+        self.assertIn('"segments": ["mock/mock-rapido", "openai/modelo-b"]', msg["meta_json"])
+
     def test_all_fail(self):
         self.primary.scripts.append(Script(error="server"))
         self.us.scripts.append(Script(error="quota"))

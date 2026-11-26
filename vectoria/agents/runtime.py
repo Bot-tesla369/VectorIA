@@ -42,8 +42,14 @@ class RunResult:
     raw: Any = None
     reasoning: str = ""
     terminal: tuple[str, dict[str, Any]] | None = None   # herramienta que cerró el turno
-    provider_id: str = ""                                # quién respondió de verdad
+    provider_id: str = ""            # quién atiende la última petición (también si falla)
     model: str = ""
+    segments: list[str] = field(default_factory=list)    # «proveedor/modelo» que aportaron
+
+    def add_segment(self) -> None:
+        name = f"{self.provider_id}/{self.model}"
+        if name not in self.segments:
+            self.segments.append(name)
 
 
 class AgentRuntime:
@@ -65,11 +71,12 @@ class AgentRuntime:
 
     def run(self, target: "ChatTarget", system: str, messages: list[ChatMessage],
             cancel: threading.Event, request_id: str, task_id: int | None = None,
-            partial: list[str] | None = None) -> RunResult:
+            partial: list[str] | None = None, result: RunResult | None = None) -> RunResult:
         """Ejecuta el agente hasta que responde sin herramientas o usa una herramienta final.
 
         Lanza ``ProviderError`` (incluida la cancelación). ``partial`` acumula el texto
-        emitido, útil para guardar lo recibido si se cancela.
+        emitido, útil para guardar lo recibido si se cancela. ``result`` se rellena sobre la
+        marcha: si hay excepción, quien llama sabe qué proveedor atendía.
         """
         agent = target.agent_id
         cfg = self.registry.get(target.provider_id)
@@ -83,7 +90,7 @@ class AgentRuntime:
         executor = target.executor
         names = executor.available() if executor is not None else []
         specs = [TOOLS[n].spec() for n in names]
-        result = RunResult()
+        result = result if result is not None else RunResult()
         texts: list[str] = []
         messages = list(messages)
         reasoning_seen = {"n": 0}
@@ -105,9 +112,14 @@ class AgentRuntime:
                               temperature=target.temperature)
             self.guard(current, cfg)
             emitted = len(partial)
+            result.provider_id, result.model = cfg.id, current.model
             try:
                 resp = provider.chat(req, on_token, cancel, on_reasoning)
-            except ProviderError as e:
+            except Exception as e:
+                if len(partial) != emitted:
+                    result.add_segment()
+                if not isinstance(e, ProviderError):
+                    raise
                 # Con texto ya mostrado no se cambia: mezclaría dos respuestas.
                 if e.kind not in FALLBACK_KINDS or len(partial) != emitted or cancel.is_set():
                     raise
@@ -117,7 +129,7 @@ class AgentRuntime:
                 current, cfg, provider = switched
                 continue
             result.iterations += 1
-            result.provider_id, result.model = cfg.id, current.model
+            result.add_segment()
             cost = cost_usd(cfg.price(current.model), resp.usage, cfg.cache_in_input)
             self.store.record_usage(cfg.id, current.model, resp.usage.input_tokens,
                                     resp.usage.output_tokens, cost, agent_id=agent,

@@ -19,7 +19,7 @@ from .agents.base_prompt import BASE_SYSTEM
 from .agents.context import ContextBuilder
 from .agents.definition import DEFAULT_AGENT, AgentDef, AgentRepository
 from .agents.memory import AgentMemory
-from .agents.runtime import AgentRuntime
+from .agents.runtime import AgentRuntime, RunResult
 from .agents.skills import SkillRepository
 from .config import Settings
 from .events import EventBus
@@ -261,7 +261,17 @@ class ChatService:
         meta_base = {"provider": cfg.id, "model": target.model, "request_id": request_id}
         self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="thinking", request_id=request_id)
         partial: list[str] = []
+        progress = RunResult()
         t0 = time.monotonic()
+
+        def effective() -> tuple[ProviderConfig, str, dict[str, Any]]:
+            """Quién atendía de verdad (puede ser una reserva) y los metadatos del mensaje."""
+            used = self.registry.get(progress.provider_id) or cfg
+            model = progress.model or target.model
+            meta = dict(meta_base, provider=used.id, model=model)
+            if len(progress.segments) > 1:
+                meta["segments"] = list(progress.segments)
+            return used, model, meta
         try:
             messages = list(history)
             system = target.system
@@ -269,28 +279,31 @@ class ChatService:
                 built = self.context.build(target.executor.agent, target.executor.memory,
                                            messages, target.project_path, target.extra_context)
                 system, messages = built.system, built.messages
-            res = self.runtime.run(target, system, messages, cancel, request_id, partial=partial)
+            res = self.runtime.run(target, system, messages, cancel, request_id, partial=partial,
+                                   result=progress)
         except (ProviderError, ConfigError) as e:
             err = e if isinstance(e, ProviderError) else ProviderError("config", str(e))
             text = "".join(partial)
             cancelled = err.kind == "cancelled"
-            meta = dict(meta_base, error=None if cancelled else err.kind, cancelled=cancelled)
+            used, model, meta = effective()
+            meta.update(error=None if cancelled else err.kind, cancelled=cancelled)
             if text or not cancelled:
                 self.store.add_message(conversation_id, "agent", text, agent_id=agent, meta=meta)
-            self.store.audit(agent, "chat", f"{cfg.id}/{target.model}",
+            self.store.audit(agent, "chat", f"{used.id}/{model}",
                              "cancelado" if cancelled else f"error:{err.kind}",
                              {"ms": int((time.monotonic() - t0) * 1000)})
             self.bus.emit(E.AGENT_MESSAGE, agent_id=agent, request_id=request_id,
                           kind="cancelled" if cancelled else "error", text=text,
-                          error=err.user_message(), provider=cfg.id, model=target.model)
+                          error=err.user_message(), provider=used.id, model=model)
             self.bus.emit(E.AGENT_STATUS, agent_id=agent,
                           status="idle" if cancelled else "error", request_id=request_id)
             return
         except Exception:  # error inesperado: se registra sin tumbar la app
             log.exception("Error inesperado en el chat")
+            used, model, _ = effective()
             self.bus.emit(E.AGENT_MESSAGE, agent_id=agent, request_id=request_id, kind="error",
                           text="".join(partial), error="Error interno (ver logs)",
-                          provider=cfg.id, model=target.model)
+                          provider=used.id, model=model)
             self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="error", request_id=request_id)
             return
         finally:
@@ -298,11 +311,9 @@ class ChatService:
                 self._cancels.pop(request_id, None)
 
         total, total_cost, final_text = res.usage, res.cost_usd, res.text
-        # Puede haber respondido un proveedor de reserva.
-        cfg = self.registry.get(res.provider_id) or cfg
-        model = res.model or target.model
-        meta = dict(meta_base, provider=cfg.id, model=model, usage=asdict(total), cost_usd=total_cost,
-                    stop_reason=res.stop_reason, raw=res.raw, iterations=res.iterations)
+        cfg, model, meta = effective()
+        meta.update(usage=asdict(total), cost_usd=total_cost, stop_reason=res.stop_reason,
+                    raw=res.raw, iterations=res.iterations)
         msg_id = self.store.add_message(conversation_id, "agent", final_text, agent_id=agent,
                                         meta=meta)
         self.store.audit(agent, "chat", f"{cfg.id}/{model}", "ok",
