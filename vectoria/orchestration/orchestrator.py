@@ -91,11 +91,12 @@ class Orchestrator:
     def max_parallel(self) -> int:
         return max(1, int(self.settings.get("orchestration.max_parallel_agents", 3)))
 
-    def agents(self) -> list[AgentDef]:
-        return self.chat.agents.list()
+    def agents(self, project_path: str | None) -> list[AgentDef]:
+        """Agentes de ese proyecto (más los globales), sin depender del abierto en la UI."""
+        return self.chat.agents.for_project(project_path).list()
 
-    def agent(self, agent_id: str) -> AgentDef | None:
-        return next((a for a in self.agents() if a.id == agent_id), None)
+    def agent(self, agent_id: str, project_path: str | None) -> AgentDef | None:
+        return next((a for a in self.agents(project_path) if a.id == agent_id), None)
 
     def _readiness(self, a: AgentDef) -> str:
         cfg = self.chat.registry.get(a.provider)
@@ -134,7 +135,7 @@ class Orchestrator:
             if self.board.plan(plan_id):
                 return False, "Ya has creado el plan de esta petición."
             try:
-                ids = [a.id for a in self.agents() if a.role != "orchestrator"]
+                ids = [a.id for a in self.agents(project_path) if a.role != "orchestrator"]
                 need = bool(self.settings.get("orchestration.require_plan_approval", True))
                 tasks = self.board.create_plan(plan_id, args.get("tasks"), ids, conversation_id,
                                                project_id, "proposed" if need else "pending")
@@ -162,23 +163,23 @@ class Orchestrator:
             return True, "Pregunta mostrada al usuario. Termina tu turno y espera su respuesta."
 
         handlers = {"create_tasks": create_tasks, "ask_user": ask_user}
-        handlers.update(self._message_handler(agent.id, conversation_id, None))
+        handlers.update(self._message_handler(agent.id, conversation_id, None, project_path))
         tools = list(dict.fromkeys([*agent.tools, *PLANNING_TOOLS]))
         if agent.role != "orchestrator":
             tools = [t for t in tools if t not in ("create_tasks", "update_task")]
         agent = replace(agent, tools=tools)
-        roster = _roster(self.agents(), self._readiness)
+        roster = _roster(self.agents(project_path), self._readiness)
         target = self.chat.target_for(agent, project_path, handlers, terminal=PLANNING_TOOLS,
                                       extra_context=[ORCHESTRATOR_GUIDE, roster])
         target.sensitivity = self._sensitivity_floor(project_id)
         return target
 
     def _message_handler(self, sender: str, conversation_id: int | None,
-                         task_id: int | None) -> dict[str, Any]:
+                         task_id: int | None, project_path: str | None) -> dict[str, Any]:
         def send_message(args: dict[str, Any]) -> tuple[bool, str]:
             to = str(args.get("to", "")).lstrip("@").strip()
             text = str(args.get("text", "")).strip()
-            if self.agent(to) is None:
+            if self.agent(to, project_path) is None:
                 return False, f"No existe el agente «{to}»."
             if conversation_id is not None:
                 self.store.add_message(conversation_id, "agent", text, agent_id=sender,
@@ -371,7 +372,9 @@ class Orchestrator:
     def _target(self, agent: AgentDef, task: Task, handlers: dict[str, Any],
                 terminal: tuple[str, ...], workspace: Workspace | None = None) -> ChatTarget:
         agent = self._maybe_demo(agent, self.is_demo(task.plan_id))
-        handlers = {**handlers, **self._message_handler(agent.id, task.conversation_id, task.id)}
+        project = self._project_path(task)
+        handlers = {**handlers, **self._message_handler(agent.id, task.conversation_id, task.id,
+                                                        project)}
         if workspace is not None:
             handlers = {**workspace.handlers(agent.tools), **handlers}
         target = self.chat.target_for(agent, self._project_path(task), handlers, terminal)
@@ -384,7 +387,8 @@ class Orchestrator:
         built = self.chat.context.build(target.executor.agent, target.executor.memory,  # type: ignore[union-attr]
                                         [ChatMessage("user", prompt)], target.project_path,
                                         ["## Plan actual\n" + wrap_untrusted(
-                                            self.board.summary(task.plan_id or ""), "plan")])
+                                            self.board.summary(task.plan_id or ""), "plan")],
+                                        target.executor.skills)  # type: ignore[union-attr]
         timeout = float(self.settings.get("limits.task_timeout_s", 1800))
         timer = threading.Timer(timeout, cancel.set)
         timer.daemon = True
@@ -422,7 +426,7 @@ class Orchestrator:
 
     def _reviewer(self, task: Task) -> AgentDef | None:
         demo = self.is_demo(task.plan_id)
-        for a in self.agents():
+        for a in self.agents(self._project_path(task)):
             if a.role == "reviewer" and a.id != task.assignee and \
                     (demo or self._readiness(a) == "listo"):
                 return a
@@ -446,7 +450,7 @@ class Orchestrator:
         task = self.board.get(task_id)
         if task is None:
             return
-        agent = self.agent(task.assignee or "")
+        agent = self.agent(task.assignee or "", self._project_path(task))
         if agent is None:
             self.board.update(task_id, status="failed",
                               result=f"El agente «{task.assignee}» ya no existe.")
@@ -618,7 +622,8 @@ class Orchestrator:
 
     def _summarize(self, plan_id: str, tasks: list[Task]) -> None:
         conv = tasks[0].conversation_id
-        orch = next((a for a in self.agents() if a.role == "orchestrator"), None)
+        project = self._project_path(tasks[0])
+        orch = next((a for a in self.agents(project) if a.role == "orchestrator"), None)
         ok = sum(t.status in {"approved", "done"} for t in tasks)
         fallback = (f"**Plan terminado:** {ok} de {len(tasks)} tareas listas para integrar.\n\n"
                     + "\n".join(f"- #{t.id} {t.title} — {STATUS_NAMES[t.status]}" for t in tasks))
@@ -627,7 +632,7 @@ class Orchestrator:
             # El resumen lleva resultados del proyecto: mismas reglas que las tareas.
             target = self.chat.target_for(
                 replace(self._maybe_demo(orch, self.is_demo(plan_id)), tools=[]),
-                self._project_path(tasks[0]))
+                project)
             target.sensitivity = self._sensitivity_floor(tasks[0].project_id)
             prompt = ("# Resumen del plan\nEscribe para el usuario un resumen breve (máx. 8 "
                       "líneas) de lo conseguido y lo que falta.\n\n"

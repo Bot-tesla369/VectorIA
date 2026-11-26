@@ -81,6 +81,12 @@ class SkillRepository:
     def set_project(self, project_path: str | None) -> None:
         self.project_root = (paths.project_meta_dir(project_path) / "skills") if project_path else None
 
+    def for_project(self, project_path: str | None) -> "SkillRepository":
+        """Vista propia de un proyecto, ajena al que tenga abierto la interfaz."""
+        repo = SkillRepository(self.root)
+        repo.set_project(project_path)
+        return repo
+
     def ensure_defaults(self) -> int:
         self.root.mkdir(parents=True, exist_ok=True)
         n = 0

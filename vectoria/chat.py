@@ -12,6 +12,7 @@ import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from . import events as E
@@ -137,19 +138,27 @@ class ChatService:
 
     # ---------------------------------------------------------------- agentes
     def memory_for(self, agent_id: str) -> AgentMemory:
-        return AgentMemory(self.agents.memory_dir(agent_id),
-                           int(self.settings.get("memory.index_max_lines", 200)))
+        """Memoria del agente según el proyecto abierto en la interfaz."""
+        return self._memory(self.agents.memory_dir(agent_id))
+
+    def _memory(self, folder: Path) -> AgentMemory:
+        return AgentMemory(folder, int(self.settings.get("memory.index_max_lines", 200)))
 
     def target_for(self, agent: AgentDef, project_path: str | None = None,
                    handlers: dict[str, Any] | None = None, terminal: tuple[str, ...] = (),
                    extra_context: list[str] | None = None) -> ChatTarget:
-        """Construye el destino de chat a partir de un ``AGENT.md``."""
-        memory = self.memory_for(agent.id)
+        """Construye el destino de chat a partir de un ``AGENT.md``.
+
+        Memoria y skills salen del agente y del proyecto recibidos, no del que esté abierto
+        en la interfaz.
+        """
+        memory = self._memory(self.agents.memory_dir_of(agent))
+        skills = self.skills.for_project(project_path)
         return ChatTarget(
             provider_id=agent.provider, model=agent.model, agent_id=agent.id,
             agent_name=agent.name, system="", max_tokens=agent.max_tokens,
             temperature=agent.temperature, tools=list(agent.tools),
-            executor=ToolExecutor(agent, memory, self.skills, handlers),
+            executor=ToolExecutor(agent, memory, skills, handlers),
             budget_daily_usd=agent.budget_daily_usd, color=agent.color,
             project_path=project_path, terminal_tools=terminal,
             extra_context=list(extra_context or []), fallback=list(agent.fallback))
@@ -278,7 +287,8 @@ class ChatService:
             system = target.system
             if target.executor is not None:
                 built = self.context.build(target.executor.agent, target.executor.memory,
-                                           messages, target.project_path, target.extra_context)
+                                           messages, target.project_path, target.extra_context,
+                                           target.executor.skills)
                 system, messages = built.system, built.messages
             res = self.runtime.run(target, system, messages, cancel, request_id, partial=partial,
                                    result=progress)

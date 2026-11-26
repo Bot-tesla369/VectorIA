@@ -94,6 +94,8 @@ y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas,
   (selector de arriba del chat, que también cambia su proveedor y modelo).
 - **Memoria**: `agents/<id>/memory/MEMORY.md` (índice) + un archivo por hecho. El agente usa
   `remember` y `recall`; al contexto solo entra el índice.
+- Cada tarea usa los agentes, la memoria y las skills de **su** proyecto, aunque cambies
+  de proyecto mientras se ejecuta.
 - **Skills**: `skills/<nombre>/SKILL.md` (formato Claude Code). Solo texto; el agente ve el
   catálogo y carga el cuerpo con `use_skill`.
 - **Herramientas**: en el chat 1:1, con un proyecto abierto, un agente puede leer

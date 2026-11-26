@@ -40,7 +40,8 @@ class ContextBuilder:
         self.cpt = chars_per_token
 
     def system_prompt(self, agent: AgentDef, memory: AgentMemory,
-                      project_path: str | None = None, extra: list[str] | None = None) -> str:
+                      project_path: str | None = None, extra: list[str] | None = None,
+                      skills: SkillRepository | None = None) -> str:
         parts = [BASE_SYSTEM.strip()]
         parts.append(f"## Tu identidad\nEres **{agent.name}** (`@{agent.id}`), rol `{agent.role}`.\n\n"
                      f"{agent.instructions.strip()}")
@@ -57,7 +58,7 @@ class ContextBuilder:
                 if idx else "Aún no tienes recuerdos. Usa `remember(title, fact)` para guardar "
                             "hechos duraderos (preferencias, decisiones, datos del proyecto)."))
         if agent.skills and "use_skill" in agent.tools:
-            cat = self.skills.catalog(agent.skills)
+            cat = (skills or self.skills).catalog(agent.skills)
             if cat:
                 parts.append("## Skills disponibles\nCarga una con `use_skill(name)` cuando la "
                              f"necesites:\n{cat}")
@@ -65,8 +66,9 @@ class ContextBuilder:
         return "\n\n".join(parts) + "\n"
 
     def build(self, agent: AgentDef, memory: AgentMemory, history: list[ChatMessage],
-              project_path: str | None = None, extra: list[str] | None = None) -> BuiltContext:
-        system = self.system_prompt(agent, memory, project_path, extra)
+              project_path: str | None = None, extra: list[str] | None = None,
+              skills: SkillRepository | None = None) -> BuiltContext:
+        system = self.system_prompt(agent, memory, project_path, extra, skills)
         msgs = list(history)
         budget = int(self.window_tokens * self.compact_ratio)
 

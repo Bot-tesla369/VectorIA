@@ -245,6 +245,16 @@ class AgentRepository:
     def set_project(self, project_path: str | None) -> None:
         self.project_root = (paths.project_meta_dir(project_path) / "agents") if project_path else None
 
+    def for_project(self, project_path: str | None) -> "AgentRepository":
+        """Vista propia de un proyecto, ajena al que tenga abierto la interfaz."""
+        repo = AgentRepository(self.root)
+        repo.set_project(project_path)
+        return repo
+
+    def memory_dir_of(self, agent: AgentDef) -> Path:
+        """La memoria acompaña a la definición que se está usando."""
+        return (agent.path.parent if agent.path else self.root / agent.id) / "memory"
+
     def _dirs(self) -> list[Path]:
         roots = [self.root]
         if self.project_root and self.project_root.is_dir():
@@ -306,8 +316,7 @@ class AgentRepository:
 
     def memory_dir(self, agent_id: str) -> Path:
         agent = self.get(agent_id)
-        base = agent.path.parent if agent and agent.path else self.root / agent_id
-        return base / "memory"
+        return self.memory_dir_of(agent) if agent else self.root / agent_id / "memory"
 
     def delete(self, agent_id: str) -> None:
         if agent_id == DEFAULT_AGENT:
