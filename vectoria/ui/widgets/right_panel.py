@@ -4,12 +4,13 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from ...providers.pricing import format_total, unpriced_note
 from .. import theme as T
 from .common import button, clear_layout, dot_pixmap, label, separator
 
 
 class AgentRow(QFrame):
-    def __init__(self, name: str, model: str, status: str, cost: float,
+    def __init__(self, name: str, model: str, status: str, cost: float, unpriced: int = 0,
                  parent: QWidget | None = None):
         super().__init__(parent)
         lay = QHBoxLayout(self)
@@ -22,7 +23,10 @@ class AgentRow(QFrame):
         col = QVBoxLayout()
         col.setSpacing(0)
         col.addWidget(label(name, "H3"))
-        col.addWidget(label(f"{model} · ${cost:.2f} hoy", "Dim"))
+        line = label(f"{model} · {format_total(cost, unpriced)} hoy", "Dim")
+        if unpriced:
+            line.setToolTip(f"Mínimo: {unpriced_note(unpriced)}.")
+        col.addWidget(line)
         lay.addLayout(col, 1)
 
 
@@ -66,7 +70,7 @@ class RightPanel(QFrame):
             return
         for a in agents:
             box.addWidget(AgentRow(a["name"], a.get("model", "—"), a.get("status", "idle"),
-                                   a.get("cost", 0.0)))
+                                   a.get("cost", 0.0), a.get("unpriced", 0)))
 
     def set_approvals(self, items: list[dict]) -> None:
         clear_layout(self.approvals_box)

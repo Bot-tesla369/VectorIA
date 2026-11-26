@@ -70,6 +70,9 @@ Las carpetas se crean con permisos `0700` y la base de datos con `0600`.
   `normal` ni `privado`, también. El texto que envías en el chat pasa antes por el filtro de
   secretos.
 - Presupuesto diario por proveedor: aviso al 80 % y aprobación para pasar del 100 %.
+- Las llamadas sin tarifa configurada **no entran** en los totales ni en el presupuesto en
+  USD: esos importes se muestran como mínimos («≥ … parcial»). Las peticiones que fallan o
+  se cancelan tampoco registran consumo.
 
 ### Comprobar que ninguna clave se filtra
 

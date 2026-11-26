@@ -305,9 +305,12 @@ class Store:
             (provider, model, agent_id, task_id, input_tokens, output_tokens, cost_usd, time.time()))
         return int(cur.lastrowid)
 
-    def cost_since(self, since_ts: float, agent_id: str | None = None,
-                   provider: str | None = None) -> float:
-        sql = "SELECT COALESCE(SUM(cost_usd), 0) AS c FROM usage WHERE created_at >= ?"
+    # El proveedor de prueba no factura: sus llamadas sin tarifa no son un hueco.
+    _UNPRICED = "cost_usd IS NULL AND provider != 'mock'"
+
+    def _usage_since(self, select: str, since_ts: float, agent_id: str | None,
+                     provider: str | None, extra: str = "1") -> float:
+        sql = f"SELECT {select} AS v FROM usage WHERE created_at >= ? AND {extra}"
         params: list[Any] = [since_ts]
         if agent_id:
             sql += " AND agent_id = ?"
@@ -315,12 +318,30 @@ class Store:
         if provider:
             sql += " AND provider = ?"
             params.append(provider)
-        return float(self.query(sql, params)[0]["c"])
+        return self.query(sql, params)[0]["v"]
+
+    @staticmethod
+    def midnight() -> float:
+        lt = time.localtime()
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+
+    def cost_since(self, since_ts: float, agent_id: str | None = None,
+                   provider: str | None = None) -> float:
+        """Suma de lo valorado. Ver ``unpriced_today`` para saber si es un mínimo."""
+        return float(self._usage_since("COALESCE(SUM(cost_usd), 0)", since_ts, agent_id,
+                                       provider))
 
     def cost_today(self, **kw: Any) -> float:
-        lt = time.localtime()
-        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
-        return self.cost_since(midnight, **kw)
+        return self.cost_since(self.midnight(), **kw)
+
+    def unpriced_today(self, agent_id: str | None = None, provider: str | None = None) -> int:
+        """Llamadas de hoy sin tarifa, que ningún total ni presupuesto en USD incluye."""
+        return int(self._usage_since("COUNT(*)", self.midnight(), agent_id, provider,
+                                     self._UNPRICED))
+
+    def task_unpriced(self, task_id: int) -> int:
+        return int(self.query(f"SELECT COUNT(*) AS n FROM usage WHERE task_id=? AND "
+                              f"{self._UNPRICED}", (task_id,))[0]["n"])
 
     def task_cost(self, task_id: int) -> float:
         return float(self.query("SELECT COALESCE(SUM(cost_usd),0) AS c FROM usage WHERE task_id=?",

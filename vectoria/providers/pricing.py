@@ -58,9 +58,21 @@ def cost_usd(price: Price | None, usage: Usage, cache_in_input: bool) -> float |
     return total / PER_MILLION
 
 
-def format_cost(value: float | None) -> str:
+def format_cost(value: float | None, unpriced: int = 0) -> str:
+    """``unpriced``: llamadas sin tarifa que ``value`` no incluye (el importe es un mínimo)."""
     if value is None:
         return "sin precio"
-    if value < 0.01:
-        return f"${value:.4f}"
-    return f"${value:.2f}"
+    text = f"${value:.4f}" if value < 0.01 else f"${value:.2f}"
+    return f"≥ {text} (parcial)" if unpriced else text
+
+
+def format_total(known: float, unpriced: int, digits: int = 2) -> str:
+    """Acumulado de un periodo; con llamadas sin tarifa es solo un mínimo."""
+    text = f"${known:.{digits}f}"
+    return f"≥ {text}" if unpriced else text
+
+
+def unpriced_note(unpriced: int) -> str:
+    what = "llamada sin tarifa no incluida" if unpriced == 1 else \
+        "llamadas sin tarifa no incluidas"
+    return f"{unpriced} {what}"

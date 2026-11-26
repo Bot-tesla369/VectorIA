@@ -34,7 +34,8 @@ STATUS_COLORS = {
 class TaskCard(QFrame):
     clicked = pyqtSignal(int)
 
-    def __init__(self, task: Task, agent_color: str, parent: QWidget | None = None):
+    def __init__(self, task: Task, agent_color: str, unpriced: int = 0,
+                 parent: QWidget | None = None):
         super().__init__(parent)
         self.task_id = task.id
         self.setObjectName("Card")
@@ -61,8 +62,8 @@ class TaskCard(QFrame):
             extras.append("depende de " + ", ".join(f"#{d}" for d in task.depends_on))
         if task.review_cycles:
             extras.append(f"{task.review_cycles} revisión(es)")
-        if task.cost_usd:
-            extras.append(format_cost(task.cost_usd))
+        if task.cost_usd or unpriced:
+            extras.append(format_cost(task.cost_usd or None, unpriced))
         if extras:
             lay.addWidget(label(" · ".join(extras), "Dim", wrap=True))
 
@@ -81,7 +82,8 @@ class TaskDetail(QDialog):
         lay.addWidget(label(task.title, "H2", wrap=True))
         lay.addWidget(label(f"{STATUS_NAMES[task.status]} · @{task.assignee} · "
                             f"{task.review_cycles} ciclo(s) de revisión · "
-                            f"{format_cost(task.cost_usd or None)}", "Muted"))
+                            f"{format_cost(task.cost_usd or None, store.task_unpriced(task.id))}",
+                            "Muted"))
         body = QTextBrowser()
         body.setOpenLinks(False)
         md = [f"### Descripción\n{task.description or '—'}",
@@ -222,7 +224,8 @@ class TasksView(QWidget):
             clear_layout(inner)
             items = [t for t in tasks if t.status in statuses]
             for t in reversed(items) if statuses[0] == "done" else items:
-                card = TaskCard(t, colors.get(t.assignee or "", T.ACCENT))
+                card = TaskCard(t, colors.get(t.assignee or "", T.ACCENT),
+                                self.store.task_unpriced(t.id))
                 card.clicked.connect(self.open_task)
                 inner.layout().addWidget(card)
             inner.layout().addStretch()

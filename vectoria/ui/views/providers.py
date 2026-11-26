@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, Q
                              QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...providers.base import REGIONS, ModelInfo
+from ...providers.pricing import format_total, unpriced_note
 from ...providers.registry import ConfigError, ProviderConfig, ProviderRegistry
 from ...security.redact import mask_key
 from ...security.secrets import SecretStoreError
@@ -217,7 +218,9 @@ class ProviderDetail(QWidget):
         self.default_model.setCurrentText(cfg.default_model)
         self.budget.setValue(cfg.budget_daily_usd or 0)
         spent = self.store.cost_today(provider=cfg.id)
-        self.spent.setText(f"Gastado hoy: ${spent:.4f}")
+        missing = self.store.unpriced_today(provider=cfg.id)
+        self.spent.setText(f"Gastado hoy: {format_total(spent, missing, 4)}"
+                           + (f" ({unpriced_note(missing)})" if missing else ""))
         self.prices.setRowCount(0)
         for model, p in cfg.pricing.items():
             self._add_price_row(model, p.get("input", ""), p.get("output", ""),

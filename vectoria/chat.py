@@ -24,6 +24,7 @@ from .agents.skills import SkillRepository
 from .config import Settings
 from .events import EventBus
 from .providers.base import ChatMessage, ProviderError
+from .providers.pricing import unpriced_note
 from .providers.registry import ConfigError, ProviderConfig, ProviderRegistry
 from .security.policy import PRIVATE, load_project_config, strictest
 from .security.redact import redact_with_findings
@@ -312,8 +313,8 @@ class ChatService:
 
         total, total_cost, final_text = res.usage, res.cost_usd, res.text
         cfg, model, meta = effective()
-        meta.update(usage=asdict(total), cost_usd=total_cost, stop_reason=res.stop_reason,
-                    raw=res.raw, iterations=res.iterations)
+        meta.update(usage=asdict(total), cost_usd=total_cost, unpriced=res.unpriced,
+                    stop_reason=res.stop_reason, raw=res.raw, iterations=res.iterations)
         msg_id = self.store.add_message(conversation_id, "agent", final_text, agent_id=agent,
                                         meta=meta)
         self.store.audit(agent, "chat", f"{cfg.id}/{model}", "ok",
@@ -322,7 +323,8 @@ class ChatService:
                           "ms": int((time.monotonic() - t0) * 1000)})
         self.bus.emit(E.AGENT_MESSAGE, agent_id=agent, request_id=request_id, kind="final",
                       text=final_text, message_id=msg_id, provider=cfg.id, model=model,
-                      usage=asdict(total), cost_usd=total_cost, stop_reason=res.stop_reason)
+                      usage=asdict(total), cost_usd=total_cost, unpriced=res.unpriced,
+                      stop_reason=res.stop_reason)
         self.bus.emit(E.COST_UPDATED, agent_id=agent, provider=cfg.id, cost_usd=total_cost)
         self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="idle", request_id=request_id)
         self._check_budget_warning(cfg.id, cfg.name, cfg.budget_daily_usd)
@@ -333,6 +335,9 @@ class ChatService:
         spent = self.store.cost_today(provider=pid)
         ratio = float(self.settings.get("budget.warn_ratio", 0.8))
         if spent >= budget * ratio:
+            missing = self.store.unpriced_today(provider=pid)
+            least = "al menos " if missing else ""
+            note = f" Hay {unpriced_note(missing)}." if missing else ""
             self.bus.emit(E.BUDGET_WARNING, provider=pid, spent=spent, budget=budget,
-                          text=f"«{name}» ha gastado ${spent:.2f} de ${budget:.2f} hoy "
-                               f"({spent / budget:.0%}).")
+                          text=f"«{name}» ha gastado {least}${spent:.2f} de ${budget:.2f} hoy "
+                               f"({least}{spent / budget:.0%}).{note}")

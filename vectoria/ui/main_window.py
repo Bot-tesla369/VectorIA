@@ -17,7 +17,7 @@ from ..orchestration.router import route
 from ..config import Settings
 from ..events import Event, EventBus
 from ..providers.base import ProviderError
-from ..providers.pricing import format_cost
+from ..providers.pricing import format_cost, format_total, unpriced_note
 from ..providers.registry import ProviderRegistry
 from ..tools.registry import CHAT_READ_TOOLS
 from ..store import Store
@@ -422,11 +422,14 @@ class MainWindow(QMainWindow):
         elif cmd == "/coste":
             rows = self.store.query(
                 "SELECT provider, model, SUM(input_tokens) AS i, SUM(output_tokens) AS o, "
-                "SUM(cost_usd) AS c, COUNT(*) AS n FROM usage WHERE created_at >= ? "
-                "GROUP BY provider, model ORDER BY c DESC", (self._midnight(),))
-            lines = [f"Gasto de hoy: **${self.store.cost_today():.4f}**", ""]
+                "SUM(cost_usd) AS c, COUNT(*) AS n, COUNT(*) - COUNT(cost_usd) AS u "
+                "FROM usage WHERE created_at >= ? GROUP BY provider, model ORDER BY c DESC",
+                (self.store.midnight(),))
+            missing = self.store.unpriced_today()
+            lines = [f"Gasto de hoy: **{format_total(self.store.cost_today(), missing, 4)}**"
+                     + (f" ({unpriced_note(missing)})" if missing else ""), ""]
             lines += [f"- `{r['provider']}/{r['model']}`: {r['n']} llamadas, "
-                      f"{r['i']}→{r['o']} tokens, {format_cost(r['c'])}" for r in rows]
+                      f"{r['i']}→{r['o']} tokens, {format_cost(r['c'], r['u'])}" for r in rows]
             self.chat.add_message("system", "Coste", "\n".join(lines))
         elif cmd == "/equipo":
             lines = [f"- **{a.name}** `@{a.id}` · {a.role} · `{a.provider}/{a.model or '—'}` · "
@@ -500,7 +503,7 @@ class MainWindow(QMainWindow):
             footer = f"{p.get('provider', '')}/{p.get('model', '')}"
             if usage:
                 footer += (f" · {usage.get('input_tokens', 0)}→{usage.get('output_tokens', 0)} "
-                           f"tokens · {format_cost(p.get('cost_usd'))}")
+                           f"tokens · {format_cost(p.get('cost_usd'), p.get('unpriced', 0))}")
             if kind == "cancelled":
                 footer += " · ⏹ cancelado"
             self.chat.finish_stream(p["request_id"], name, p.get("text", ""), footer,
@@ -628,16 +631,15 @@ class MainWindow(QMainWindow):
         self.right.set_team([
             {"name": a.name, "model": f"{a.provider}/{a.model or '—'}",
              "status": self.agent_status.get(a.id, "idle"),
-             "cost": self.store.cost_today(agent_id=a.id)} for a in self.agents.values()])
-
-    @staticmethod
-    def _midnight() -> float:
-        import time
-        lt = time.localtime()
-        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+             "cost": self.store.cost_today(agent_id=a.id),
+             "unpriced": self.store.unpriced_today(agent_id=a.id)}
+            for a in self.agents.values()])
 
     def refresh_cost(self) -> None:
-        self.cost_label.setText(f"${self.store.cost_today():.2f} hoy")
+        missing = self.store.unpriced_today()
+        self.cost_label.setText(f"{format_total(self.store.cost_today(), missing)} hoy")
+        self.cost_label.setToolTip(f"Mínimo: {unpriced_note(missing)}." if missing else
+                                   "Gasto de hoy según las tarifas configuradas.")
 
     # ---------------------------------------------------------------- bandeja
     def _setup_tray(self) -> None:

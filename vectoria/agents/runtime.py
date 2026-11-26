@@ -45,6 +45,7 @@ class RunResult:
     provider_id: str = ""            # quién atiende la última petición (también si falla)
     model: str = ""
     segments: list[str] = field(default_factory=list)    # «proveedor/modelo» que aportaron
+    unpriced: int = 0                # llamadas sin tarifa: ``cost_usd`` es solo un mínimo
 
     def add_segment(self) -> None:
         name = f"{self.provider_id}/{self.model}"
@@ -138,6 +139,8 @@ class AgentRuntime:
                 setattr(result.usage, k, getattr(result.usage, k) + getattr(resp.usage, k))
             if cost is not None:
                 result.cost_usd = (result.cost_usd or 0.0) + cost
+            elif cfg.type != "mock":
+                result.unpriced += 1
             if resp.text:
                 texts.append(resp.text)
             result.stop_reason, result.raw, result.reasoning = (resp.stop_reason, resp.raw_content,

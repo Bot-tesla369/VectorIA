@@ -145,6 +145,19 @@ class MainWindowSmokeTest(TempHomeTestCase):
         self._pump(lambda: False, 0.5)
         done_col = win.tasks_view.counts[3].text()
         self.assertEqual(done_col, "3")
+        # Costes parciales (T-027): una llamada sin tarifa se ve como mínimo en todas partes.
+        from vectoria.ui.views.tasks import TaskDetail
+        task = self.orch.board.recent()[0]
+        self.store.record_usage("openai", "sin-tarifa", 1, 1, None, task_id=task.id)
+        win.refresh_cost()
+        self.assertTrue(win.cost_label.text().startswith("≥ "), win.cost_label.text())
+        win.on_send("/coste")
+        win._refresh_team_now()
+        win.tasks_view.refresh()
+        win.providers_view.detail.show_provider("openai")
+        self.assertIn("sin tarifa", win.providers_view.detail.spent.text())
+        detail = TaskDetail(task, self.store, [task.assignee], win.tasks_view.actions, win)
+        detail.deleteLater()
         win.close()
         self.assertEqual(_qt_messages, [], _qt_messages)
 
