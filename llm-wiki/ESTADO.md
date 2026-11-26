@@ -26,8 +26,9 @@ Referencias compartidas: [repositorios, arquitectura y precios API](REFERENCIAS.
 - Modelos de Claude Code (`fable/opus/sonnet/haiku`) y de Codex (de `models_cache.json`, no `auth.json`)
   en el selector; `/modelo @agente x` y `/esfuerzo @agente nivel` (→ `--model`, `--effort`).
 - Suite: 230 OK, 1 omitida. Inferencia real tras el cambio: **sin probar**.
-- Prompt para ChatGPT: «Lee ESTADO, REGLAS y T-039; repite con Daniel @asistente → @claude → @chatgpt
-  y la cadena; corrige lo que falle».
+- 2.ª ronda real: continuidad OK; Codex gasta ~16 k tokens por «hola». Plan: [PLAN-AGENTES](PLAN-AGENTES.md).
+- Prompt para ChatGPT (GPT-6.2 Sol, esfuerzo alto): «Lee ESTADO, REGLAS y PLAN-AGENTES; haz
+  T-040 en el orden indicado, fase por fase con pruebas y commit».
 
 ## Decisiones nuevas de Daniel
 - **D-028** Integrar Claude Code y Codex con los planes, sin API: [PLAN-CLI.md](PLAN-CLI.md).
@@ -39,3 +40,5 @@ Referencias compartidas: [repositorios, arquitectura y precios API](REFERENCIAS.
 - **P-016** ¿Filtrar secretos también en archivos y resultados que leen los agentes? (T-019)
 - **P-017** ¿Separar por proyecto la memoria de los agentes globales? (T-020)
 - **P-018** ¿Fusionar `consolidacion-c02` en `main`?
+- **P-019** ¿Permitir una sesión interactiva del CLI en kitty con sus herramientas nativas? (K2)
+- **P-020** ¿Guardar sesiones de Codex en `~/.codex` para reanudarlas (`exec resume`)? (O4)
