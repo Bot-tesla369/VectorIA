@@ -50,6 +50,9 @@ class ChatMessage:
     is_error: bool = False
     raw: Any = None
     raw_provider: str | None = None
+    # Campos que el mismo proveedor y modelo exigen recibir de vuelta mientras dura el ciclo
+    # de herramientas. Solo viven en memoria: no se guardan en la base ni en eventos.
+    replay: dict[str, str] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -79,11 +82,12 @@ class ChatResponse:
     stop_reason: str = ""
     model: str = ""
     raw_content: Any = None              # bloques originales para reenviar al mismo proveedor
-    reasoning: str = ""                  # razonamiento visible (no se reenvía a la API)
+    reasoning: str = ""                  # razonamiento visible (ver ``replay``)
+    replay: dict[str, str] | None = field(default=None, repr=False)   # ver ChatMessage
 
     def to_message(self, provider_id: str) -> ChatMessage:
         return ChatMessage(role="assistant", content=self.text, tool_calls=list(self.tool_calls),
-                           raw=self.raw_content, raw_provider=provider_id)
+                           raw=self.raw_content, raw_provider=provider_id, replay=self.replay)
 
 
 ErrorKind = Literal["auth", "rate_limit", "quota", "bad_request", "not_found", "server",

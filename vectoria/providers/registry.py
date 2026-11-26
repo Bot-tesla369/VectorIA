@@ -64,7 +64,7 @@ DEFAULT_PROVIDERS: dict[str, dict[str, Any]] = {
     "moonshot": {
         "name": "Moonshot (Kimi)", "type": "openai_compat", "base_url": "https://api.moonshot.ai/v1",
         "region": "CN", "suggested_models": ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"],
-        "test_model": "kimi-k3.1-pro",
+        "test_model": "kimi-k3.1-pro", "replay_reasoning": True,
     },
     "zhipu": {
         "name": "Zhipu (GLM)", "type": "openai_compat", "base_url": "https://api.z.ai/api/paas/v4",
@@ -74,7 +74,7 @@ DEFAULT_PROVIDERS: dict[str, dict[str, Any]] = {
         "name": "Qwen (Alibaba Model Studio)", "type": "openai_compat",
         # Alibaba usa ahora URLs por espacio de trabajo: sustituye {WorkspaceId}.
         "base_url": "https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
-        "region": "CN",
+        "region": "CN", "models_api": "dashscope",
     },
     "openrouter": {
         "name": "OpenRouter", "type": "openai_compat", "base_url": "https://openrouter.ai/api/v1",
@@ -94,6 +94,7 @@ DEFAULT_PROVIDERS: dict[str, dict[str, Any]] = {
     },
 }
 BUILTIN_IDS = tuple(DEFAULT_PROVIDERS)
+MODELS_APIS = ("openai", "dashscope")
 
 
 class ConfigError(ValueError):
@@ -120,6 +121,8 @@ class ProviderConfig:
     stream_usage: bool = True
     timeout: float | None = None
     test_model: str = ""
+    models_api: str = "openai"          # «openai» (/models) | «dashscope»
+    replay_reasoning: bool = False      # devolver ``reasoning_content`` entre herramientas
     builtin: bool = False
 
     def price(self, model: str) -> Price | None:
@@ -138,9 +141,12 @@ class ProviderConfig:
         }
         for k, default in (("headers", {}), ("extra_body", {}), ("max_tokens_field", "max_tokens"),
                            ("supports_temperature", True), ("stream_usage", True),
-                           ("timeout", None), ("test_model", "")):
+                           ("timeout", None), ("test_model", ""), ("models_api", "openai"),
+                           ("replay_reasoning", False)):
             v = getattr(self, k)
-            if v != default:
+            # Si el proveedor incluido fija otro valor, hay que guardar también el «normal»
+            # para que la elección del usuario sobreviva a la mezcla con los valores de fábrica.
+            if v != default or k in DEFAULT_PROVIDERS.get(self.id, {}):
                 d[k] = copy.deepcopy(v)
         return d
 
@@ -193,6 +199,9 @@ def validate(pid: str, raw: dict[str, Any], builtin: bool = False) -> ProviderCo
     extra_body = raw.get("extra_body") or {}
     if not isinstance(extra_body, dict):
         raise ConfigError(f"«{pid}»: «extra_body» debe ser un mapa.")
+    models_api = str(raw.get("models_api", "openai"))
+    if models_api not in MODELS_APIS:
+        raise ConfigError(f"«{pid}»: «models_api» debe ser {' o '.join(MODELS_APIS)}.")
     timeout = raw.get("timeout")
     suggested = raw.get("suggested_models") or []
     if not isinstance(suggested, list):
@@ -208,7 +217,8 @@ def validate(pid: str, raw: dict[str, Any], builtin: bool = False) -> ProviderCo
         supports_temperature=bool(raw.get("supports_temperature", True)),
         stream_usage=bool(raw.get("stream_usage", True)),
         timeout=float(timeout) if isinstance(timeout, (int, float)) else None,
-        test_model=str(raw.get("test_model") or ""), builtin=builtin)
+        test_model=str(raw.get("test_model") or ""), models_api=models_api,
+        replay_reasoning=bool(raw.get("replay_reasoning", False)), builtin=builtin)
 
 
 class ProviderRegistry:
@@ -334,6 +344,7 @@ class ProviderRegistry:
                     headers=cfg.headers, extra_body=cfg.extra_body,
                     max_tokens_field=cfg.max_tokens_field, stream_usage=cfg.stream_usage,
                     supports_temperature=cfg.supports_temperature, timeout=cfg.timeout,
-                    test_model=cfg.test_model or cfg.default_model, transport=transport)
+                    test_model=cfg.test_model or cfg.default_model, models_api=cfg.models_api,
+                    replay_reasoning=cfg.replay_reasoning, transport=transport)
             self._instances[pid] = prov
             return prov

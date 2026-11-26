@@ -57,6 +57,11 @@ Las carpetas se crean con permisos `0700` y la base de datos con `0600`.
 
 - Los modelos se listan con **Cargar modelos**; los sugeridos y los precios son orientativos:
   verifícalos. Sin precio, el coste se muestra como «sin precio».
+- **Qwen** lista sus modelos en `/api/v1/models` del mismo host de la URL base
+  (`models_api: dashscope`). Si un proveedor no ofrece listado, escribe el modelo a mano.
+- **Kimi**: entre herramientas se le devuelve su `reasoning_content`
+  (`replay_reasoning: true`), solo a él y sin guardarlo. Entre mensajes distintos del chat
+  aún no se reenvía.
 - En Ollama el modelo lleva etiqueta (p. ej. `qwen3.5:2b-q4_K_M`). Para desactivar el
   razonamiento de un modelo local, añade `reasoning_effort: none` a su `extra_body`.
 - Un proyecto **privado** nunca envía contexto a proveedores `CN`: se comprueba antes de

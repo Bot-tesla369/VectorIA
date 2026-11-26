@@ -1,7 +1,12 @@
 """Adaptador para APIs compatibles con OpenAI (``/chat/completions`` y ``/models``).
 
 Cubre OpenAI, Gemini (modo compatible), DeepSeek, Kimi, GLM, Qwen, OpenRouter y
-Ollama. Las rarezas de cada uno se configuran en ``providers.yaml``.
+Ollama. Las rarezas de cada uno se configuran en ``providers.yaml``:
+
+- ``models_api: dashscope``: el listado de modelos es ``/api/v1/models`` en el mismo host
+  (Qwen/Model Studio), con su propio formato y paginado.
+- ``replay_reasoning: true``: al continuar tras una herramienta se devuelve el
+  ``reasoning_content`` recibido (Kimi). Solo al mismo proveedor y modelo, y sin guardarlo.
 """
 from __future__ import annotations
 
@@ -10,9 +15,11 @@ import logging
 import threading
 import time
 from typing import Any, Callable, Iterator
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import httpx
 
+from ..security.redact import redact
 from .base import (ChatMessage, ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError,
                    TokenCallback, ToolCall, Usage)
 from .http import get_json, make_client, stream_post, with_retries
@@ -21,8 +28,16 @@ log = logging.getLogger("vectoria.providers.openai")
 
 KeyGetter = Callable[[], "str | None"]
 
+DASHSCOPE_MODELS_PATH = "/api/v1/models"
+DASHSCOPE_PAGE_SIZE = 100
+DASHSCOPE_MAX_PAGES = 50
+NO_LISTING = ("este proveedor no ofrece un listado de modelos en esta ruta; escribe el modelo "
+              "a mano (no indica un problema con la clave)")
 
-def _messages_to_openai(system: str, messages: list[ChatMessage]) -> list[dict[str, Any]]:
+
+def _messages_to_openai(system: str, messages: list[ChatMessage],
+                        replay_to: tuple[str, str] | None = None) -> list[dict[str, Any]]:
+    """``replay_to`` = (proveedor, modelo) que puede recibir de vuelta su razonamiento."""
     out: list[dict[str, Any]] = []
     if system:
         out.append({"role": "system", "content": system})
@@ -39,6 +54,9 @@ def _messages_to_openai(system: str, messages: list[ChatMessage]) -> list[dict[s
                     for tc in m.tool_calls]
             if msg["content"] is None and not m.tool_calls:
                 msg["content"] = ""
+            if replay_to and m.replay and (m.raw_provider, m.replay.get("model")) == replay_to:
+                msg["content"] = m.content          # tal como llegó (cadena, no ``null``)
+                msg["reasoning_content"] = m.replay["reasoning_content"]
             out.append(msg)
         else:
             out.append({"role": "user", "content": m.content})
@@ -61,6 +79,7 @@ class OpenAICompatProvider(Provider):
                  extra_body: dict[str, Any] | None = None, max_tokens_field: str = "max_tokens",
                  stream_usage: bool = True, supports_temperature: bool = True,
                  timeout: float | None = None, test_model: str = "",
+                 models_api: str = "openai", replay_reasoning: bool = False,
                  transport: httpx.BaseTransport | None = None,
                  sleep: Callable[[float], None] | None = None):
         self.id = provider_id
@@ -74,6 +93,8 @@ class OpenAICompatProvider(Provider):
         self.stream_usage = stream_usage
         self.supports_temperature = supports_temperature
         self.test_model = test_model
+        self.models_api = models_api
+        self.replay_reasoning = replay_reasoning
         self._client = make_client(timeout, transport)
         self._sleep = sleep
 
@@ -92,7 +113,9 @@ class OpenAICompatProvider(Provider):
         body: dict[str, Any] = dict(self.extra_body)
         body.update({
             "model": req.model,
-            "messages": _messages_to_openai(req.system, req.messages),
+            "messages": _messages_to_openai(
+                req.system, req.messages,
+                (self.id, req.model) if self.replay_reasoning else None),
             "stream": True,
             self.max_tokens_field: req.max_tokens,
         })
@@ -134,6 +157,7 @@ class OpenAICompatProvider(Provider):
                  on_reasoning: TokenCallback | None = None) -> ChatResponse:
         text: list[str] = []
         reasoning: list[str] = []
+        replayable: list[str] = []      # solo ``reasoning_content``, el campo que se devuelve
         calls: dict[int, dict[str, str]] = {}
         usage = Usage()
         stop = ""
@@ -161,7 +185,9 @@ class OpenAICompatProvider(Provider):
             for choice in chunk.get("choices") or []:
                 delta = choice.get("delta") or {}
                 # Razonamiento: «reasoning» (Ollama, OpenRouter) o «reasoning_content»
-                # (DeepSeek, Kimi). Se muestra aparte y nunca se reenvía a la API.
+                # (DeepSeek, Kimi). Se muestra aparte; solo se reenvía con ``replay_reasoning``.
+                if isinstance(delta.get("reasoning_content"), str):
+                    replayable.append(delta["reasoning_content"])
                 thought = delta.get("reasoning_content") or delta.get("reasoning")
                 if isinstance(thought, str) and thought:
                     reasoning.append(thought)
@@ -191,15 +217,25 @@ class OpenAICompatProvider(Provider):
                       for i, c in sorted(calls.items())]
         stop_map = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens",
                     "content_filter": "refusal"}
+        replay = None
+        if self.replay_reasoning and (thought := "".join(replayable)):
+            replay = {"model": model, "reasoning_content": thought}     # modelo pedido
         return ChatResponse(text="".join(text), tool_calls=tool_calls, usage=usage,
                             stop_reason=stop_map.get(stop, stop or "end_turn"), model=resp_model,
-                            reasoning="".join(reasoning))
+                            reasoning="".join(reasoning), replay=replay)
 
     # ---------------------------------------------------------------- modelos
     def list_models(self) -> list[ModelInfo]:
         headers = self._headers()
         headers["Accept"] = "application/json"
-        data = get_json(self._client, f"{self.base_url}/models", headers)
+        try:
+            if self.models_api == "dashscope":
+                return self._list_dashscope(headers)
+            data = get_json(self._client, f"{self.base_url}/models", headers)
+        except ProviderError as e:
+            if e.kind != "not_found":
+                raise
+            raise ProviderError("not_found", NO_LISTING, e.status) from None
         items = data.get("data", data.get("models", [])) if isinstance(data, dict) else data
         out: list[ModelInfo] = []
         for it in items or []:
@@ -224,6 +260,40 @@ class OpenAICompatProvider(Provider):
             out.append(info)
         out.sort(key=lambda m: m.id)
         return out
+
+    def _list_dashscope(self, headers: dict[str, str]) -> list[ModelInfo]:
+        """Listado de Model Studio. La ruta se deriva de la URL base: la clave no sale a otro
+        host. Los precios no se leen porque la respuesta documentada no declara la moneda."""
+        base = urlsplit(self.base_url)
+        url = urlunsplit((base.scheme, base.netloc, DASHSCOPE_MODELS_PATH, "", ""))
+        found: dict[str, ModelInfo] = {}
+        for page in range(1, DASHSCOPE_MAX_PAGES + 1):
+            query = urlencode({"page_no": page, "page_size": DASHSCOPE_PAGE_SIZE})
+            data = get_json(self._client, f"{url}?{query}", headers)
+            if isinstance(data, dict) and data.get("success") is False:
+                raise ProviderError("bad_request", redact(str(data.get("message") or
+                                                             "el listado ha fallado"))[:300])
+            output = data.get("output") if isinstance(data, dict) else None
+            items = output.get("models") if isinstance(output, dict) else None
+            if not isinstance(items, list):
+                raise ProviderError("bad_request", "respuesta de listado no reconocida; "
+                                                   "escribe el modelo a mano")
+            before = len(found)
+            for it in items:
+                mid = str(it.get("model") or "") if isinstance(it, dict) else ""
+                if not mid or mid in found:
+                    continue
+                info = ModelInfo(id=mid, name=str(it.get("name") or mid))
+                extra = it.get("model_info")
+                if isinstance(extra, dict) and isinstance(extra.get("context_window"), int):
+                    info.context_window = extra["context_window"]
+                found[mid] = info
+            total = output.get("total")
+            if len(found) == before or (isinstance(total, int) and len(found) >= total):
+                break
+        else:
+            log.warning("Listado de %s cortado en %d páginas", self.id, DASHSCOPE_MAX_PAGES)
+        return sorted(found.values(), key=lambda m: m.id)
 
     def test_connection(self) -> tuple[bool, str]:
         t0 = time.monotonic()
