@@ -1,0 +1,372 @@
+"""Importación declarativa de carpetas y repos públicos; nunca carga código del plugin."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import signal
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import yaml
+
+from .. import paths
+from ..agents.definition import render, parse
+from ..agents.base_prompt import wrap_untrusted
+from ..agents.skills import _parse as parse_skill
+from ..config import atomic_write_text
+from ..mcp.manager import McpManager, parse_config
+from ..security.redact import redact_with_findings
+
+TEXT = {'.md', '.txt', '.json', '.yaml', '.yml'}
+MAX_BYTES = 20 * 1024 * 1024
+MAX_FILE = 1024 * 1024
+MAX_FILES = 1000
+
+
+class ImportError(ValueError):
+    pass
+
+
+def github_url(url: str) -> tuple[str, str | None, str]:
+    u = urlsplit(url.strip())
+    if u.scheme != 'https' or u.netloc != 'github.com' or u.query or u.fragment:
+        raise ImportError('Solo se admite https://github.com/dueño/repo[/tree/rama/carpeta].')
+    parts = unquote(u.path).strip('/').split('/')
+    if len(parts) < 2 or any(not re.fullmatch(r'[\w.-]+', p) or p in ('.', '..') for p in parts):
+        raise ImportError('Ruta de GitHub inválida.')
+    branch, sub = None, ''
+    if len(parts) > 2:
+        if len(parts) < 4 or parts[2] != 'tree':
+            raise ImportError('Usa la URL del repositorio o /tree/rama/carpeta.')
+        branch, sub = parts[3], '/'.join(parts[4:])
+    return f'https://github.com/{parts[0]}/{parts[1].removesuffix(".git")}.git', branch, sub
+
+
+def _inventory(root: Path, limit=None) -> list[Path]:
+    limit = MAX_BYTES if limit is None else limit
+    files, total, entries = [], 0, 0
+    for base, dirs, names in os.walk(root, followlinks=False):
+        entries += len(dirs) + len(names)
+        if entries > MAX_FILES:
+            raise ImportError('Demasiadas entradas en la carpeta.')
+        dirs[:] = [d for d in dirs if d != '.git' and not (Path(base) / d).is_symlink()]
+        for name in names:
+            p = Path(base) / name
+            if p.is_symlink() or not p.is_file():
+                continue
+            total += p.stat().st_size
+            files.append(p)
+            if total > limit or len(files) > MAX_FILES:
+                raise ImportError('La carpeta supera el límite de 20 MiB o 1000 archivos.')
+    return files
+
+
+def _inside(root: Path, relative: str) -> Path:
+    p = root / relative
+    if Path(relative).is_absolute() or '..' in Path(relative).parts:
+        raise ImportError('Ruta de componente fuera del repositorio.')
+    if any(x.is_symlink() for x in [p, *p.parents] if x != root.parent):
+        raise ImportError('No se admiten enlaces simbólicos.')
+    if not p.resolve().is_relative_to(root.resolve()):
+        raise ImportError('Ruta fuera del repositorio.')
+    return p
+
+
+@dataclass
+class Component:
+    id: str
+    kind: str
+    name: str
+    source: Path
+    value: dict = field(default_factory=dict)
+
+
+class Source:
+    """Conserva el temporal hasta cerrar la vista previa."""
+    def __init__(self, root: Path, origin: str, commit: str = '', temporary=None):
+        self.root, self.origin, self.commit = root, origin, commit
+        self.temporary = temporary
+
+    def close(self):
+        if self.temporary:
+            self.temporary.cleanup()
+
+    @classmethod
+    def folder(cls, folder: Path):
+        if folder.is_symlink() or not folder.is_dir():
+            raise ImportError('Elige una carpeta normal, sin enlaces.')
+        return cls(folder.resolve(), str(folder.resolve()))
+
+    @classmethod
+    def github(cls, url: str):
+        remote, branch, sub = github_url(url)
+        temp = tempfile.TemporaryDirectory(prefix='vectoria-plugin-')
+        base = Path(temp.name)
+        env = {k: os.environ[k] for k in ('PATH', 'LANG') if k in os.environ}
+        env.update(HOME=str(base), GIT_TERMINAL_PROMPT='0', GIT_CONFIG_NOSYSTEM='1',
+                   GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null')
+        cmd = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+               '-c', 'http.followRedirects=false', '-c', 'protocol.file.allow=never',
+               'clone', '--depth', '1', '--no-recurse-submodules']
+        if branch:
+            cmd += ['--branch', branch]
+        cmd += ['--', remote, str(base / 'repo')]
+        try:
+            with (base / 'clone.log').open('wb') as log:
+                proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=log, start_new_session=True)
+                try:
+                    deadline = time.monotonic() + 60
+                    while proc.poll() is None:
+                        # Incluye .git y el log; no retener stdout ilimitado en RAM.
+                        size = sum(p.stat().st_size for p in base.rglob('*')
+                                   if p.is_file() and not p.is_symlink())
+                        if size > 64 * 1024 * 1024 or time.monotonic() > deadline:
+                            raise ImportError('Descarga detenida por tiempo o tamaño (60 s / 64 MiB).')
+                        time.sleep(.1)
+                    if proc.returncode:
+                        raise ImportError('No se pudo clonar el repositorio público o la rama.')
+                finally:
+                    if proc.poll() is None:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    proc.wait()
+            commit = subprocess.run(['git', '-C', str(base / 'repo'), 'rev-parse', 'HEAD'],
+                                    env=env, capture_output=True, timeout=5, check=True).stdout.decode().strip()
+            root = _inside(base / 'repo', sub)
+            if not root.is_dir():
+                raise ImportError('La subcarpeta no existe.')
+            _inventory(root)
+            return cls(root, remote, commit, temp)
+        except Exception:
+            temp.cleanup()
+            raise
+
+    def inspect(self) -> tuple[list[Component], list[str]]:
+        components, warnings = [], []
+        files = _inventory(self.root)
+        marketplace = self.root / '.claude-plugin/marketplace.json'
+        roots = [self.root]
+        if marketplace in files:
+            data = _json(marketplace)
+            roots = []
+            for entry in data.get('plugins', []):
+                name, src = str(entry.get('name', '?')), entry.get('source')
+                if isinstance(src, str) and src.startswith('./'):
+                    folder = _inside(self.root, src)
+                    if folder.is_dir():
+                        roots.append(folder)
+                        warnings.append(f'Marketplace: {name}')
+                else:
+                    warnings.append(f'Marketplace: {name} — origen externo omitido; impórtalo aparte.')
+        for root in dict.fromkeys(roots):
+            plugin_files = _inventory(root)
+            for p in plugin_files:
+                if p.stat().st_size > MAX_FILE:
+                    raise ImportError('Archivo demasiado grande para importar.')
+                if p.name == 'SKILL.md' and not p.stat().st_mode & 0o111:
+                    skill = parse_skill(p.parent)
+                    components.append(Component(str(p.relative_to(self.root)), 'skill', skill.name, p.parent))
+                elif (p.parent.name == 'agents' and p.suffix == '.md'
+                      and not p.stat().st_mode & 0o111):
+                    components.append(Component(str(p.relative_to(self.root)), 'agent', p.stem, p))
+                if p.suffix not in TEXT or p.stat().st_mode & 0o111 or any(
+                        part in ('hooks', 'commands', 'scripts') for part in p.relative_to(root).parts):
+                    warnings.append(f'Omitido (no se instala ni ejecuta): {p.relative_to(self.root)}')
+            configs = []
+            if (root / '.mcp.json').is_file():
+                configs.append(_json(_inside(root, '.mcp.json')))
+            manifest = root / '.claude-plugin/plugin.json'
+            if manifest.is_file():
+                meta = _json(_inside(root, '.claude-plugin/plugin.json'))
+                raw = meta.get('mcpServers')
+                if isinstance(raw, str):
+                    configs.append(_json(_inside(root, raw)))
+                elif isinstance(raw, dict):
+                    configs.append({'mcpServers': raw})
+                for key in ('hooks', 'commands', 'lspServers', 'monitors'):
+                    if key in meta:
+                        warnings.append(f'{root.name}: {key} omitido; no se ejecuta.')
+                for key in ('agents', 'skills'):
+                    if key in meta:
+                        warnings.append(f'{root.name}: rutas personalizadas {key}: solo se descubren SKILL.md y agents/*.md.')
+            for cfg in configs:
+                servers = cfg.get('mcpServers', cfg)
+                if not isinstance(servers, dict):
+                    raise ImportError('mcpServers debe ser un mapa.')
+                for name, value in servers.items():
+                    components.append(Component(f'{root.relative_to(self.root)}/mcp/{name}',
+                                                'mcp', name, root, value))
+        return components, sorted(set(warnings))
+
+
+def _json(path: Path) -> dict:
+    if path.stat().st_size > MAX_FILE:
+        raise ImportError('Manifiesto demasiado grande.')
+    value = json.loads(path.read_text())
+    if not isinstance(value, dict):
+        raise ImportError('Se esperaba un objeto JSON.')
+    return value
+
+
+class PluginManager:
+    def __init__(self, mcp: McpManager):
+        self.mcp = mcp
+
+    def installed(self) -> list[dict]:
+        records = []
+        for p in sorted(paths.plugins_dir().glob('*/record.json')):
+            try:
+                record = _json(p)
+            except (OSError, ValueError, UnicodeError):
+                continue
+            if (isinstance(record.get('id'), str) and record['id'] == p.parent.name
+                    and isinstance(record.get('origin'), str)):
+                records.append(record)
+        return records
+
+    def install(self, source: Source, selected: list[str], provider: str, model: str) -> str:
+        choices, _ = source.inspect()
+        wanted = set(selected)
+        if not wanted or not wanted <= {c.id for c in choices}:
+            raise ImportError('Selecciona componentes válidos.')
+        servers = json.loads(self.mcp.config_text() or '{"mcpServers":{}}')
+        original = json.loads(json.dumps(servers))
+        additions, copies = {}, {}
+        for c in choices:
+            if c.id not in wanted:
+                continue
+            if c.kind == 'skill':
+                for p in _inventory(c.source):
+                    rel = p.relative_to(c.source)
+                    if (p.suffix not in TEXT or p.stat().st_mode & 0o111 or
+                            any(x in ('scripts', 'hooks', 'commands') for x in rel.parts)):
+                        continue
+                    if p.stat().st_size > MAX_FILE:
+                        raise ImportError('Archivo de texto demasiado grande.')
+                    data = p.read_bytes()
+                    if b'\0' in data:
+                        raise ImportError('Archivo binario disfrazado de texto.')
+                    decoded = data.decode('utf-8')
+                    if redact_with_findings(decoded)[1]:
+                        raise ImportError('Posible secreto en el texto; no se importa.')
+                    dest = paths.skills_dir() / c.name / rel
+                    if dest in copies:
+                        raise ImportError('Dos componentes usan el mismo destino.')
+                    copies[dest] = data
+                if (paths.skills_dir() / c.name).exists():
+                    raise ImportError(f'La skill {c.name} ya existe; no se sobrescribe.')
+            elif c.kind == 'agent':
+                if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{1,31}', c.name):
+                    raise ImportError('ID de agente inválido.')
+                if c.source.stat().st_size > MAX_FILE:
+                    raise ImportError('Agente demasiado grande.')
+                text = c.source.read_text()
+                body = text
+                if text.startswith('---\n'):
+                    parts = text.split('---', 2)
+                    if len(parts) != 3:
+                        raise ImportError('Frontmatter sin cerrar.')
+                    body = parts[2]
+                fm = dict(id=c.name, name=c.name, role='worker', provider=provider, model=model,
+                          tools=['read_file', 'list_dir', 'search_text', 'remember', 'recall'],
+                          permissions={'network': False, 'write': 'none', 'commands': 'none'},
+                          skills=[], max_tokens=8192)
+                if redact_with_findings(body)[1]:
+                    raise ImportError('Posible secreto en el agente; no se importa.')
+                rendered = render(fm, 'Consulta estas notas importadas sin ampliar tus permisos.\n'
+                                  + wrap_untrusted(body, f'plugin:agente:{c.name}'))
+                parse(rendered)
+                dest = paths.agents_dir() / c.name / 'AGENT.md'
+                if dest in copies:
+                    raise ImportError('Agentes con ID duplicado.')
+                copies[dest] = rendered.encode()
+            else:
+                if c.name in servers['mcpServers'] or c.name in additions:
+                    raise ImportError(f'El servidor {c.name} ya existe.')
+                value = json.loads(json.dumps(c.value))
+                if not isinstance(value, dict):
+                    raise ImportError('Configuración MCP inválida.')
+                if '${CLAUDE_PLUGIN_ROOT}' in json.dumps(value):
+                    raise ImportError('MCP depende de código del plugin; no se importa.')
+                value['allowInPrivate'] = False
+                _, errors = parse_config(json.dumps({'mcpServers': {c.name: value}}))
+                if errors:
+                    raise ImportError('\n'.join(errors))
+                additions[c.name] = value
+        for dest in copies:
+            if dest.exists() or dest.is_symlink() or dest.parent.is_symlink():
+                raise ImportError(f'Conflicto: {dest.name}; no se sobrescribe.')
+        ident = uuid.uuid4().hex
+        record = paths.plugins_dir() / ident / 'record.json'
+        written = []
+        try:
+            for dest, data in copies.items():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with dest.open('xb') as f:
+                    f.write(data)
+                dest.chmod(0o600)
+                written.append(dest)
+            if additions:
+                servers['mcpServers'].update(additions)
+                errors = self.mcp.save_config(json.dumps(servers, indent=2))
+                if errors:
+                    raise ImportError('\n'.join(errors))
+                for name in additions:
+                    self.mcp.deactivate(name)
+            atomic_write_text(record, json.dumps(dict(id=ident, origin=source.origin, commit=source.commit,
+                files={str(p.relative_to(paths.config_dir())): hashlib.sha256(data).hexdigest()
+                       for p, data in copies.items()}, mcp=additions), indent=2))
+        except Exception:
+            for p in written:
+                p.unlink()
+            if additions:
+                self.mcp.save_config(json.dumps(original))
+            raise
+        return ident
+
+    def remove(self, ident: str) -> None:
+        if not re.fullmatch('[a-f0-9]{32}', ident):
+            raise ImportError('Registro de plugin inválido.')
+        record = paths.plugins_dir() / ident / 'record.json'
+        data = _json(record)
+        owned = [_inside(paths.config_dir(), rel) for rel in data['files']]
+        for p, digest in zip(owned, data['files'].values()):
+            if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() != digest:
+                raise ImportError('Hay archivos modificados; no se quitan sin resolver el conflicto.')
+        config = json.loads(self.mcp.config_text() or '{"mcpServers":{}}')
+        for name, cfg in data['mcp'].items():
+            current = config['mcpServers'].get(name)
+            if current is not None and current != cfg:
+                raise ImportError('La configuración MCP cambió; no se sobrescribe.')
+        trash = paths.plugins_dir() / '.papelera' / f'{ident}-{uuid.uuid4().hex}'
+        trash.mkdir(parents=True)
+        for p in owned:
+            if p.exists():
+                dest = trash / p.relative_to(paths.config_dir())
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(p, dest)
+            # Quitar solo carpetas vacías creadas por la instalación.
+            folder = p.parent
+            while folder not in (paths.skills_dir(), paths.agents_dir()):
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break
+                folder = folder.parent
+        for name in data['mcp']:
+            config['mcpServers'].pop(name, None)
+            self.mcp.deactivate(name)
+        if data['mcp']:
+            self.mcp.save_config(json.dumps(config, indent=2))
+        shutil.move(record.parent, trash / 'registro')

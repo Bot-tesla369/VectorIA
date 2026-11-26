@@ -27,6 +27,8 @@ from .reload import import_error, source_stamp
 from .views.agents import AgentsView
 from .views.office import OfficeView
 from .views.mcp import McpView
+from .views.plugins import PluginsView
+from ..plugins.importer import PluginManager
 from .views.audit import AuditView
 from .views.chat import ChatView
 from .views.file_preview import FilePreviewView
@@ -46,11 +48,7 @@ log = logging.getLogger("vectoria.ui")
 # Pestañas principales (barra superior).
 TABS = [("chat", "Chat", "Ctrl+1"), ("office", "Oficina", "Ctrl+2"), ("tasks", "Tareas", "Ctrl+3")]
 
-PLACEHOLDERS = {
-    "plugins": ("Plugins", "Importar agentes, skills y MCP desde un repositorio de GitHub.",
-                "En construcción. Solo se copiarán archivos declarativos; **nunca** se "
-                "ejecutará código de un plugin.", "En construcción"),
-}
+PLACEHOLDERS = {}
 
 
 class MainWindow(QMainWindow):
@@ -166,6 +164,14 @@ class MainWindow(QMainWindow):
         if chat.mcp is not None:
             self.mcp_view = McpView(chat.mcp, self._project_path)
             self._add_view("mcp", self.mcp_view)
+        if chat.mcp is not None:
+            def plugin_model():
+                agent = self.active_agent()
+                return (agent.provider, agent.model) if agent else ("mock", "mock-rapido")
+            self.plugins_view = PluginsView(PluginManager(chat.mcp), plugin_model)
+            self.plugins_view.changed.connect(self.reload_agents)
+            self.plugins_view.changed.connect(self.mcp_view.reload)
+            self._add_view("plugins", self.plugins_view)
         for key, (title, sub, text, phase) in PLACEHOLDERS.items():
             self._add_view(key, PlaceholderView(title, sub, text, phase))
         self.audit_view = AuditView(store)

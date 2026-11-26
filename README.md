@@ -243,3 +243,27 @@ templates/  sandbox/  tests/  docs/adr/
 
 0. Fundaciones ✅ · 1. Proveedores y chat ✅ · 2. Agentes, memoria y skills ✅ · 3. Orquestación ✅ ·
 4. Herramientas seguras y sandbox ✅ · 5. Oficina virtual ✅ · 6. Extras (dictado, MCP, plugins…)
+
+
+## Plugins y skills desde GitHub o una carpeta
+En **Plugins**, pega una URL pública `https://github.com/dueño/repo` (opcional
+`/tree/rama/carpeta`, con rama de un solo segmento) o elige una carpeta. Pulsa **Examinar**,
+marca componentes y usa **Instalar selección**. Descarga e importación van en un hilo; la
+clonación tiene límite de 60 s y vigilancia de 64 MiB, sin submódulos ni hooks. No hay login.
+
+Se descubren `SKILL.md`, `agents/*.md`, `.mcp.json`, `mcpServers` inline o por ruta del manifiesto,
+y plugins de marketplace con origen local al repo. Los orígenes externos del marketplace y
+rutas personalizadas no reconocidas se señalan; no se descargan en cadena.
+Skills: solo texto UTF-8 (`.md .txt .json .yaml .yml`), sin scripts, enlaces ni ejecutables;
+20 MiB/1000 entradas por carpeta y 1 MiB por archivo. Agentes: proveedor/modelo del agente
+activo, solo lectura y memoria, sin red, escritura ni comandos. MCP se añade **sin activar**
+y sin permiso en privado; revísalo y actívalo por separado en MCP. Hooks/comandos/scripts
+se muestran como omitidos, nunca se ejecutan durante la importación. No se sobrescribe.
+
+Selecciona una instalación y pulsa **Quitar** para mover sus archivos a papelera. Si editaste
+un archivo instalado o su configuración MCP, se detiene con aviso para conservar tu edición.
+El registro guarda origen, commit descargado y archivos propios. La clonación real queda
+sin verificar; las pruebas usan carpetas sintéticas sin red. Formato contrastado el 2026-11-25
+con [manifiestos oficiales](https://code.claude.com/docs/en/plugins/manifest-reference) y
+[marketplaces oficiales](https://code.claude.com/docs/en/plugins/create-marketplace); se soporta
+este subconjunto declarativo, no la ejecución de plugins de Claude Code.
