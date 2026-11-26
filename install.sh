@@ -29,9 +29,17 @@ fi
 mkdir -p "$APPS" "$ICONS" "$BIN"
 cp "$APP_DIR/assets/vectoria.svg" "$ICONS/vectoria.svg"
 
+# Si mueves la carpeta, el lanzador lo dice en vez de fallar en silencio.
 cat > "$BIN/vectoria" <<EOF
 #!/usr/bin/env bash
-exec python3 "$APP_DIR/main.py" "\$@"
+app="$APP_DIR/main.py"
+if [[ ! -f "\$app" ]]; then
+  msg="VectorIA ya no está en $APP_DIR. Ejecuta ./install.sh desde su carpeta actual."
+  echo "\$msg" >&2
+  kdialog --error "\$msg" 2>/dev/null || notify-send "VectorIA" "\$msg" 2>/dev/null
+  exit 1
+fi
+exec python3 "\$app" "\$@"
 EOF
 chmod +x "$BIN/vectoria"
 

@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import logging
+import os
 import sys
+from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
@@ -18,13 +21,17 @@ from .store import Store, StoreError
 
 log = logging.getLogger("vectoria")
 
-SOCKET_NAME = "vectoria-single-instance"
+def socket_name() -> str:
+    """Una instancia por carpeta de datos: las pruebas no tocan tu app abierta."""
+    home = os.environ.get("VECTORIA_HOME")
+    suffix = "-" + hashlib.sha256(home.encode()).hexdigest()[:10] if home else ""
+    return "vectoria-single-instance" + suffix
 
 
 def _already_running() -> bool:
     """True si otra instancia responde; en ese caso se le pide que se muestre."""
     sock = QLocalSocket()
-    sock.connectToServer(SOCKET_NAME)
+    sock.connectToServer(socket_name())
     if sock.waitForConnected(300):
         sock.write(b"show")
         sock.flush()
@@ -112,8 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     win = MainWindow(store, settings, bus, registry, chat, orchestrator, sandbox)
 
     server = QLocalServer()
-    QLocalServer.removeServer(SOCKET_NAME)
-    if server.listen(SOCKET_NAME):
+    QLocalServer.removeServer(socket_name())
+    if server.listen(socket_name()):
         def _on_conn() -> None:
             conn = server.nextPendingConnection()
             if conn is not None:
@@ -130,5 +137,10 @@ def main(argv: list[str] | None = None) -> int:
     chat.pool.shutdown(wait=True, cancel_futures=True)
     store.audit("app", "app.stop", None, "ok")
     store.close()
+    server.close()
     log.info("Cerrado con código %s", code)
+    if win.restart_requested:
+        main_py = str(Path(__file__).resolve().parents[1] / "main.py")
+        log.info("Reiniciando para cargar los cambios")
+        os.execv(sys.executable, [sys.executable, main_py, *(["--debug"] if args.debug else [])])
     return code

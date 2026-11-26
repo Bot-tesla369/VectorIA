@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PyQt6.QtCore import QByteArray, QSize, Qt
+from PyQt6.QtCore import QByteArray, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMenu,
                              QMessageBox, QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
@@ -23,6 +23,7 @@ from ..tools.registry import CHAT_READ_TOOLS
 from ..store import Store
 from . import theme as T
 from .bridge import QtBridge
+from .reload import import_error, source_stamp
 from .views.agents import AgentsView
 from .views.office import OfficeView
 from .views.audit import AuditView
@@ -114,6 +115,17 @@ class MainWindow(QMainWindow):
             self.tab_btns[key] = b
             tl.addWidget(b)
         tl.addStretch()
+        self.reload_btn = button("↻ Hay cambios · Reiniciar", "Primary",
+                                 tip="El código ha cambiado (Ctrl+Shift+R)")
+        self.reload_btn.clicked.connect(self.restart_app)
+        self.reload_btn.hide()
+        tl.addWidget(self.reload_btn)
+        self.restart_requested = False
+        self._source = source_stamp()
+        self._source_timer = QTimer(self)
+        self._source_timer.setInterval(3000)
+        self._source_timer.timeout.connect(self._check_source)
+        self._source_timer.start()
         self.cost_label = label("$0.00 hoy", "Cost")
         self.cost_label.setToolTip("Gasto total de hoy en APIs")
         tl.addWidget(self.cost_label)
@@ -183,6 +195,22 @@ class MainWindow(QMainWindow):
         self.refresh_approvals()
         self.input.focus()
 
+    # ------------------------------------------------------- cambios de código
+    def _check_source(self) -> None:
+        if source_stamp() != self._source:
+            self.reload_btn.show()
+
+    def restart_app(self) -> None:
+        error = import_error()
+        if error:
+            self.go("chat")
+            self.chat.add_message("error", "Reinicio",
+                                  f"El código está a medio cambiar; inténtalo en un momento "
+                                  f"({error}).")
+            return
+        self.restart_requested = True
+        self.close()
+
     # ----------------------------------------------------------------- vistas
     def _tool_button(self, ic: str, tip: str) -> QPushButton:
         b = QPushButton()
@@ -226,6 +254,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self.toggle_sidebar)
         QShortcut(QKeySequence("Ctrl+J"), self, activated=self.toggle_right_panel)
         QShortcut(QKeySequence("Ctrl+L"), self, activated=self.input.focus)
+        QShortcut(QKeySequence("Ctrl+Shift+R"), self, activated=self.restart_app)
 
     def palette_commands(self) -> list[tuple[str, str, object]]:
         cmds: list[tuple[str, str, object]] = [
@@ -236,6 +265,7 @@ class MainWindow(QMainWindow):
         cmds += [
             ("Nueva conversación", "Ctrl+N", self.new_conversation),
             ("Detener todo", "Ctrl+.", self.stop_all),
+            ("Reiniciar VectorIA", "Ctrl+Shift+R", self.restart_app),
             ("Abrir carpeta de proyecto…", "", self.choose_project),
             ("Mostrar/ocultar barra lateral", "Ctrl+B", self.toggle_sidebar),
             ("Mostrar/ocultar panel del equipo", "Ctrl+J", self.toggle_right_panel),
@@ -691,7 +721,8 @@ class MainWindow(QMainWindow):
         self.orch.stop_all()
         self.bridge.close()
         # Temporizadores diferidos: que no disparen con la base de datos ya cerrada.
-        for timer in (getattr(self, "_team_timer", None), self.tasks_view._timer,
+        for timer in (self._source_timer, getattr(self, "_team_timer", None),
+                      self.tasks_view._timer,
                       self.office.anim.timer):
             if timer is not None:
                 timer.stop()
