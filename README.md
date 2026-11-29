@@ -20,7 +20,7 @@ claves. **Probar conexión** solo detecta el ejecutable; cada envío comprueba a
 sesión. `gemini-cli` (Antigravity, `agy`) ya se puede elegir y configurar (modelo y esfuerzo)
 en **Agentes**, pero el chat lo rechaza todavía: falta confirmar que sus herramientas nativas
 se puedan desactivar en modo no interactivo (ver «G1» en
-[`llm-wiki/PLAN-AGENTES.md`](llm-wiki/PLAN-AGENTES.md)). Mientras tanto, úsalo con su terminal
+[`llm-wiki/TAREAS.md`](llm-wiki/TAREAS.md)). Mientras tanto, úsalo con su terminal
 nativa en kitty desde **Consola**.
 
 1. Pulsa **Hay cambios · Reiniciar** (`Ctrl+Shift+R`) o vuelve a abrir VectorIA.
@@ -55,7 +55,7 @@ auditoría habitual de herramientas sí siguen el almacenamiento normal de Vecto
 **Pendiente indispensable para darlo por validado:** una pregunta breve a cada CLI desde
 VectorIA y una cadena en un repo desechable, probando también `Ctrl+.` en KDE. Las pruebas
 simuladas y la interfaz offscreen han pasado; no sustituyen este piloto. Detalles en
-[`llm-wiki/PLAN-CLI.md`](llm-wiki/PLAN-CLI.md).
+[`llm-wiki/ESTADO.md`](llm-wiki/ESTADO.md).
 
 ## MCP
 

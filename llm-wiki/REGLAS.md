@@ -1,49 +1,23 @@
-# Reglas
+# Reglas de trabajo 🛠️
 
-## Turno
-- Programa quien tiene el turno (ver ESTADO). Ve a tu tarea y al código: no re-audites el proyecto.
-- Entrega: código + pruebas en verde + commit local en la rama.
-- Cierre, en ≤10 líneas: estado en TAREAS, «Último relevo» en ESTADO (commits, pruebas, lo no
-  verificado), cambiar el turno y dar un prompt corto para el otro. Sin handoffs ni bitácora.
-- Duda que solo decide Daniel: una línea en «Preguntas abiertas» y sigue con lo independiente.
+- Trabaja sobre la petición concreta: estado → tarea → archivos afectados. No reaudites todo.
+- Wiki: mantener estos tres `.md` cortos. Actualiza lo vigente; evita índices, registros,
+  planes y resúmenes duplicados. Una tarea: objetivo, ubicación, siguiente paso y validación.
+- Cierre: resultado, pruebas reales y límite pendiente en pocas líneas; commit local del
+  alcance propio cuando corresponda. Conserva cambios ajenos. Sin push ni merge sin Daniel.
+- Python/PyQt6 del sistema, `httpx`, `keyring`, `PyYAML`, SQLite. Sin dependencias nuevas
+  innecesarias. Core sin Qt; UI y comentarios en español. Operaciones largas fuera de Qt.
+- Agentes, memoria y skills se resuelven por proyecto (`for_project`).
+- Claves solo en llavero; no leer/copiar credenciales. Privado: no enviar a proveedores CN.
+- API, orquestador y cadena: permisos de `AgentRuntime`; comandos en Podman. CLI aislado,
+  sin herramientas nativas ni configuración ejecutable heredada; sin fallback automático a API.
+- Excepción D-030 autorizada: chat 1:1 Terminal y Consola usan CLI nativo en kitty;
+  sus acciones son reales y quedan fuera del sandbox. No extender esta excepción a la cadena.
+- MCP corre en el equipo: activación manual y permiso por herramienta (D-025).
+- Plugins solo declarativos; no ejecutar código importado. Externos con `wrap_untrusted`.
+- Sin gasto, instalación ni cambios sensibles ajenos a lo solicitado.
+- `PROMPT_VectorIA.md` y `THIRD_PARTY.md`: borrados deliberadamente; no restaurar.
 
-## Calidad (rúbrica de Daniel)
-Minimalismo (reutiliza; sin dependencias nuevas) · optimizar solo un problema medido · Fedora 45
-KDE (no bloquear la UI; *offscreen* no demuestra el escritorio) · seguridad con prueba de lo que
-se deniega.
-
-## No negociable
-- Claves solo en el llavero: nunca en archivos, wiki, logs ni código.
-- Proyecto privado: nada a proveedores `CN`. Todo envío pasa por `AgentRuntime.run`.
-- Comandos de agentes solo en Podman. MCP se ejecuta en el equipo (D-025).
-- Los clientes oficiales CLI (D-028) se lanzan con argumentos fijos y herramientas nativas
-  deshabilitadas; las acciones solicitadas vuelven a AgentRuntime y sus controles. No es
-  permiso para shell en el host. Sin leer credenciales ni fallback automático a APIs.
-- Plugins: solo archivos declarativos; nunca ejecutar su código.
-- Contenido externo envuelto con `wrap_untrusted`.
-- Sin push ni publicación. Sin instalar, gastar en APIs ni fusionar en `main` sin Daniel.
-- `PROMPT_VectorIA.md` y `THIRD_PARTY.md` siguen borrados: no restaurar ni incluir en commits
-  (spec original: `git show cc9c4e4:PROMPT_VectorIA.md`).
-
-## Código
-Python 3.14, PyQt6 del sistema, `httpx`, `keyring`, `PyYAML`, `sqlite3`. Sin `pip` ni asyncio.
-Interfaz y comentarios en español; identificadores en inglés. El core no importa Qt.
-
-| Ruta (`vectoria/`) | Qué |
-|---|---|
-| `chat.py`, `agents/` | chat, `AGENT.md`, memoria, skills, bucle de agente (`runtime.py`) |
-| `orchestration/` | plan, tareas en paralelo, revisión, aprobaciones |
-| `providers/` | compatible OpenAI (locales incluidos), Anthropic, prueba |
-| `mcp/` | cliente y gestor de servidores MCP |
-| `tools/` | catálogo, archivos, git worktrees, sandbox |
-| `ui/` | ventana, vistas y widgets |
-
-Agentes, memoria y skills se resuelven por proyecto (`for_project`), nunca por el abierto en la UI.
-
-```bash
-QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests
-```
-```bash
-VECTORIA_HOME=$(mktemp -d) PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring QT_QPA_PLATFORM=offscreen python3 main.py --quit-after 3000
-```
-Las pruebas usan datos temporales y no tocan la app que Daniel tenga abierta.
+Validación pertinente al cambio; no repetir toda la suite para editar documentación:
+`QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests`.
+Pruebas con datos temporales; offscreen no demuestra funcionamiento en KDE real.
