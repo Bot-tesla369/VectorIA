@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMen
                              QMessageBox, QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, events
+from ..agents import scope
 from ..agents.definition import AgentDef, AgentError
 from ..chat import BudgetExceeded, ChatService, ChatTarget
 from ..orchestration.orchestrator import Orchestrator
@@ -24,6 +25,8 @@ from ..tools.registry import CHAT_READ_TOOLS
 from ..store import Store
 from . import theme as T
 from .bridge import QtBridge
+from .layout import ScrollStack
+from .appearance import GlassBackdrop
 from .reload import import_error, source_stamp
 from .views.agents import AgentsView
 from .views.office import OfficeView
@@ -73,12 +76,13 @@ class MainWindow(QMainWindow):
         self.current_view = "chat"
         self.conversation_id: int | None = None
 
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(str(T.ASSETS_DIR / "vectoria.svg")))
         self.resize(1440, 900)
-        self.setMinimumSize(1000, 640)
+        self.setMinimumSize(640, 360)
 
-        root = QWidget()
+        root = GlassBackdrop()
         root.setObjectName("Root")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
@@ -136,18 +140,19 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.right_toggle)
         cl.addWidget(top)
 
-        self.stack = QStackedWidget()
+        self.stack = ScrollStack()
         self.views: dict[str, QWidget] = {}
         self.chat = ChatView(registry)
         assert self.chat.target is not None
         self.chat.target.agent_changed.connect(self._agent_changed)
         self.chat.target.model_changed.connect(self._agent_model_changed)
         self._add_view("chat", self.chat)
-        self.console = ConsoleView()
+        self.console = ConsoleView(self._project_path)
         self._add_view("console", self.console)
         self.agents_view = AgentsView(
             chat.agents, registry, chat.skills, store, chat.memory_for,
-            mcp_servers=lambda: list(chat.mcp.servers()) if chat.mcp else [])
+            mcp_servers=lambda: list(chat.mcp.servers()) if chat.mcp else [],
+            project_path=self._project_path)
         self.agents_view.agents_changed.connect(self.reload_agents)
         self._add_view("agents", self.agents_view)
         self._add_view("skills", SkillsView(chat.skills, store))
@@ -190,6 +195,14 @@ class MainWindow(QMainWindow):
         self.preview = FilePreviewView()
         self._add_view("preview", self.preview)
         cl.addWidget(self.stack, 1)
+
+        # ------------------------------------------------------ barra de entrada
+        # En la columna central: no se extiende bajo las barras laterales, que se
+        # pliegan o compactan por su cuenta (ver _fit_panels).
+        self.input = InputBar()
+        self.input.send.connect(self.on_send)
+        self.input.stop.connect(self.stop_all)
+        cl.addWidget(self.input)
         body.addWidget(center, 1)
 
         # ------------------------------------------------------ panel derecho
@@ -197,12 +210,6 @@ class MainWindow(QMainWindow):
         self.right.decide.connect(self.decide_approval)
         self.right.view.connect(self.view_approval)
         body.addWidget(self.right)
-
-        # ------------------------------------------------------ barra de entrada
-        self.input = InputBar()
-        self.input.send.connect(self.on_send)
-        self.input.stop.connect(self.stop_all)
-        outer.addWidget(self.input)
 
         self._setup_shortcuts()
         self._setup_tray()
@@ -212,6 +219,19 @@ class MainWindow(QMainWindow):
         self.refresh_cost()
         self.refresh_approvals()
         self.input.focus()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "right") and hasattr(self, "_compact_panels"):
+            self._fit_panels()
+
+    def _fit_panels(self) -> None:
+        compact = (self.width() < 1000, self.width() < 1250)
+        if compact == self._compact_panels:
+            return
+        self._compact_panels = compact
+        self.sidebar.setVisible(not compact[0] and not self.settings.get("ui.sidebar_collapsed", False))
+        self.right.setVisible(not compact[1] and not self.settings.get("ui.right_panel_collapsed", False))
 
     # ------------------------------------------------------- cambios de código
     def _check_source(self) -> None:
@@ -344,7 +364,8 @@ class MainWindow(QMainWindow):
         project = self._project_path()
         self.chat_service.agents.set_project(project)
         self.chat_service.skills.set_project(project)
-        agents = self.chat_service.agents.list()
+        off = scope.disabled(project)
+        agents = [a for a in self.chat_service.agents.list() if a.id not in off]
         self.agents = {a.id: a for a in agents}
         active = self.settings.get("chat.agent", "asistente")
         if active not in self.agents and agents:
@@ -353,6 +374,8 @@ class MainWindow(QMainWindow):
         self.chat.target.load(agents, active)
         self.input.editor.set_agents(list(self.agents))
         self.office.set_agents(agents)
+        if hasattr(self, "agents_view"):
+            self.agents_view.refresh(self.agents_view.current)
         self.refresh_team()
 
     def _agent_changed(self, agent_id: str) -> None:
@@ -823,6 +846,8 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(QByteArray.fromBase64(geo.encode()))
         self.sidebar.setVisible(not self.settings.get("ui.sidebar_collapsed", False))
         self.right.setVisible(not self.settings.get("ui.right_panel_collapsed", False))
+        self._compact_panels = None
+        self._fit_panels()
         last = self.settings.get("ui.last_view", "chat")
         self.go(last if last in self.views and last != "preview" else "chat")
 

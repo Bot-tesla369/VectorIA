@@ -1,43 +1,27 @@
 # VectorIA
 
 Plataforma **local** de orquestación multiagente para Linux (KDE Plasma 6). Varios agentes de IA de
-distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen, Ollama…) trabajan como un
+distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen…) trabajan como un
 equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada.
+Sin tarjeta gráfica no se usan modelos locales: cada agente es una API en la nube o una
+sesión CLI oficial (Claude Code, Codex o, más adelante, Gemini/Antigravity).
 
 > **Estado:** beta · agentes, APIs, MCP, plugins declarativos y clientes CLI.
 > Claude Code y Codex: integración probada con procesos simulados; piloto real pendiente.
 
-## Empezar con modelos locales
-
-1. Instala y arranca Ollama, y descarga un modelo:
-
-   ```bash
-   sudo dnf install ollama
-   ```
-   ```bash
-   ollama serve
-   ```
-   ```bash
-   ollama pull qwen3.5:4b
-   ```
-
-   Si el modelo pide una versión más nueva que la de Fedora, usa el instalador de ollama.com.
-
-2. En VectorIA: **APIs → Ollama → Cargar modelos**, elige uno y pulsa **Usar este modelo en
-   todos los agentes**.
-3. Abre una carpeta como proyecto (barra lateral) y escribe al orquestador.
-
-LM Studio, llama.cpp o vLLM: **APIs → Añadir proveedor** con su URL `http://localhost:…/v1`,
-región `LOCAL` y sin clave. Los modelos pequeños pueden fallar al usar herramientas.
-
-## Claude Code y Codex por terminal 🛠️
+## Claude Code, Codex y Gemini (Antigravity) por terminal 🛠️
 
 Al reiniciar VectorIA se añaden `@claude` y `@chatgpt` sin sobrescribir agentes existentes.
 Los programas oficiales deben estar en `PATH` y tener sesión iniciada manualmente con tu plan.
 La comprobación local del 2026-11-26 encontró Claude Code 2.1.332 con Claude Pro y
 Codex 0.171.0-alpha.13.2 con sesión ChatGPT; no demuestra una respuesta real desde VectorIA.
-En **APIs**, `claude-cli` y `codex-cli` usan el modelo `default` y no necesitan claves.
-**Probar conexión** solo detecta el ejecutable; cada envío comprueba además el tipo de sesión.
+En **APIs**, `claude-cli`, `codex-cli` y `gemini-cli` usan el modelo `default` y no necesitan
+claves. **Probar conexión** solo detecta el ejecutable; cada envío comprueba además el tipo de
+sesión. `gemini-cli` (Antigravity, `agy`) ya se puede elegir y configurar (modelo y esfuerzo)
+en **Agentes**, pero el chat lo rechaza todavía: falta confirmar que sus herramientas nativas
+se puedan desactivar en modo no interactivo (ver «G1» en
+[`llm-wiki/PLAN-AGENTES.md`](llm-wiki/PLAN-AGENTES.md)). Mientras tanto, úsalo con su terminal
+nativa en kitty desde **Consola**.
 
 1. Pulsa **Hay cambios · Reiniciar** (`Ctrl+Shift+R`) o vuelve a abrir VectorIA.
 2. Abre tu carpeta y escribe `@claude explica este proyecto` o `@chatgpt explica este proyecto`.
@@ -93,7 +77,7 @@ Todo viene del sistema (sin `pip`):
 
 - Python 3.14, PyQt6 6.11 (`python3-pyqt6`)
 - `httpx`, `keyring`, `PyYAML`
-- Opcional: `podman` (sandbox, Fase 4) y `ollama` (modelos locales)
+- Opcional: `podman` (sandbox, Fase 4)
 
 ## Instalación
 
@@ -133,7 +117,6 @@ Las carpetas se crean con permisos `0700` y la base de datos con `0600`.
 | GLM (Z.ai) | compatible OpenAI | `https://api.z.ai/api/paas/v4` | CN |
 | Qwen (Model Studio) | compatible OpenAI | `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` | CN |
 | OpenRouter | compatible OpenAI | `https://openrouter.ai/api/v1` | US |
-| Ollama | compatible OpenAI | `http://localhost:11434/v1` (sin clave) | LOCAL |
 
 - Los modelos se listan con **Cargar modelos**; los sugeridos y los precios son orientativos:
   verifícalos. Sin precio, el coste se muestra como «sin precio».
@@ -142,8 +125,6 @@ Las carpetas se crean con permisos `0700` y la base de datos con `0600`.
 - **Kimi**: entre herramientas se le devuelve su `reasoning_content`
   (`replay_reasoning: true`), solo a él y sin guardarlo. Entre mensajes distintos del chat
   aún no se reenvía.
-- En Ollama el modelo lleva etiqueta (p. ej. `qwen3.5:2b-q4_K_M`). Para desactivar el
-  razonamiento de un modelo local, añade `reasoning_effort: none` a su `extra_body`.
 - Un proyecto **privado** nunca envía contexto a proveedores `CN`: se comprueba antes de
   cada petición (chat, plan, tareas, revisión y resumen). Es privado si lo dice **Ajustes →
   Proyecto** o `project.yaml`; si ese archivo no se puede leer o `sensitivity` no es
@@ -176,6 +157,11 @@ y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas,
   `remember` y `recall`; al contexto solo entra el índice.
 - Cada tarea usa los agentes, la memoria y las skills de **su** proyecto, aunque cambies
   de proyecto mientras se ejecuta.
+- **Activos por proyecto**: en **Agentes**, la casilla de cada fila lo activa o desactiva en
+  el proyecto abierto (se guarda en `.vectoria/agents_scope.json`). Un agente desactivado no
+  aparece en el chat, la oficina ni el equipo de ese proyecto, para no tener a todos
+  respondiendo (y gastando) con varios proyectos abiertos a la vez. Sin proyecto abierto, o
+  si nunca tocaste la casilla, todos están activos.
 - **Skills**: `skills/<nombre>/SKILL.md` (formato Claude Code). Solo texto; el agente ve el
   catálogo y carga el cuerpo con `use_skill`.
 - **Herramientas**: en el chat 1:1, con un proyecto abierto, un agente puede leer
@@ -310,3 +296,22 @@ sin verificar; las pruebas usan carpetas sintéticas sin red. Formato contrastad
 con [manifiestos oficiales](https://code.claude.com/docs/en/plugins/manifest-reference) y
 [marketplaces oficiales](https://code.claude.com/docs/en/plugins/create-marketplace); se soporta
 este subconjunto declarativo, no la ejecución de plugins de Claude Code.
+
+## Ventanas en mosaico 🖥️
+
+La ventana se puede ajustar a 900×440 píxeles lógicos, comprobado al cambiar de vista.
+Los contenidos grandes se desplazan dentro de la aplicación, sin imponer su tamaño
+al resto del escritorio. Así puede ocupar un cuarto de una pantalla Full HD,
+descontando paneles y decoración de KDE.
+En ventanas estrechas se ocultan automáticamente los paneles laterales; se recuperan
+al ampliar según tus preferencias. Los botones superiores y Ctrl+B / Ctrl+J permiten
+abrirlos también en tamaño reducido. El ajuste automático no cambia las preferencias guardadas.
+
+Comprobación aislada: `PYTHONPATH=tests QT_QPA_PLATFORM=offscreen python3 -m unittest test_ui_smoke.MainWindowSmokeTest.test_quarter_screen`.
+
+## Fondo translúcido ✨
+
+Fondo negro al **72 % de opacidad** (28 % transparente), siguiendo el efecto de Playloom.
+El texto y los iconos conservan su opacidad y las tarjetas usan una capa clara tenue.
+No aplica desenfoque ni reglas globales de KDE. A pantalla completa el fondo es opaco.
+Reabre la aplicación para cargar el cambio.

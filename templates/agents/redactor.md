@@ -2,8 +2,8 @@
 id: redactor
 name: Redactor
 role: worker
-provider: ollama
-model: ""   # p. ej. el modelo local que tengas (verificar con «Cargar modelos»)
+provider: openai
+model: ""   # elige un modelo en APIs → Cargar modelos
 max_tokens: 4000
 tools: [read_file, list_dir, write_file, submit_result, remember, recall, use_skill]
 permissions: {network: false, write: worktree, commands: none, allowed_commands: []}

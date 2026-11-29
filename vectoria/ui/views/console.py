@@ -1,20 +1,98 @@
 """Consola acotada, efímera y de texto plano de los agentes CLI."""
 from collections import deque
+from typing import Callable
 
-from PyQt6.QtWidgets import QComboBox, QPlainTextEdit, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QPlainTextEdit,
+                             QVBoxLayout, QWidget)
 
 from ... import events as E
 from ...events import Event
 from ...security.redact import redact
+from ..terminal_launcher import PROFILES, KittyTerminalManager
+from ..widgets.common import button, label
+
+
+class TerminalRow(QFrame):
+    """Una fila por modelo CLI: abrir una sesión nativa en kitty y ver las abiertas."""
+
+    def __init__(self, manager: KittyTerminalManager, profile: str, cmd: str, title: str,
+                 project_path: Callable[[], str | None]):
+        super().__init__()
+        self.manager, self.profile, self.cmd, self.title = manager, profile, cmd, title
+        self.project_path = project_path
+        self.setObjectName("Card")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(label(title, "H3"))
+        head.addStretch(1)
+        self.open_btn = button("Abrir terminal", "Primary")
+        self.open_btn.clicked.connect(self.open_terminal)
+        head.addWidget(self.open_btn)
+        outer.addLayout(head)
+        self.status = label("", "Muted", wrap=True)
+        outer.addWidget(self.status)
+        self.list_layout = QVBoxLayout()
+        self.list_layout.setSpacing(4)
+        outer.addLayout(self.list_layout)
+        self.refresh()
+
+    def open_terminal(self) -> None:
+        try:
+            self.manager.open(self.profile, self.cmd, self.title, cwd=self.project_path())
+        except RuntimeError as exc:
+            self.status.setText(str(exc))
+        self.refresh()
+
+    def refresh(self) -> None:
+        if not self.manager.kitty_available():
+            self.status.setText("kitty no está instalado.")
+            self.open_btn.setEnabled(False)
+        elif not self.manager.command_available(self.cmd):
+            self.status.setText(f"No se encontró «{self.cmd}» en el PATH.")
+            self.open_btn.setEnabled(False)
+        else:
+            self.status.setText("")
+            self.open_btn.setEnabled(True)
+        while self.list_layout.count():
+            item = self.list_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for handle in self.manager.running(self.profile):
+            row = QHBoxLayout()
+            row.addWidget(label(handle.title, "Dim"))
+            row.addStretch(1)
+            close_btn = button("Cerrar", "Danger")
+            close_btn.clicked.connect(lambda _, h=handle: self._close(h))
+            row.addWidget(close_btn)
+            wrap = QWidget()
+            wrap.setLayout(row)
+            self.list_layout.addWidget(wrap)
+
+    def _close(self, handle) -> None:
+        handle.close()
+        self.refresh()
 
 
 class ConsoleView(QWidget):
     MAX_LINES = 1000
 
-    def __init__(self):
+    def __init__(self, project_path: Callable[[], str | None] | None = None):
         super().__init__()
         self.lines = deque(maxlen=self.MAX_LINES)
+        self.terminals = KittyTerminalManager()
         layout = QVBoxLayout(self)
+        layout.addWidget(label("Terminales CLI", "H2"))
+        layout.addWidget(label("Sesión nativa e independiente en kitty por modelo; "
+                               "cada una se controla con sus propias herramientas.",
+                               "Muted", wrap=True))
+        self.rows: list[TerminalRow] = []
+        for profile, title, cmd in PROFILES:
+            row = TerminalRow(self.terminals, profile, cmd, title,
+                              project_path or (lambda: None))
+            self.rows.append(row)
+            layout.addWidget(row)
         self.agents = QComboBox()
         self.agents.addItem("Todos los agentes", "")
         layout.addWidget(self.agents)

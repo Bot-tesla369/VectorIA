@@ -208,3 +208,12 @@ QSplitter::handle {{ background: {BORDER}; }}
 QProgressBar {{ background: {SURFACE3}; border: none; border-radius: 4px; max-height: 8px; min-height: 8px; color: transparent; }}
 QProgressBar::chunk {{ background: {ACCENT}; border-radius: 4px; }}
 """
+
+# Capa de cristal sobre el fondo al 72 %; los diálogos y menús siguen legibles.
+QSS += """
+QMainWindow, QWidget#Root { background: transparent; }
+QFrame#Sidebar, QFrame#RightPanel, QFrame#TopBar { background: transparent; }
+QFrame#Card, QFrame#ProjectCard, QFrame#Bubble { background: rgba(255,255,255,10); }
+QTreeWidget, QListWidget, QTreeView, QListView, QTableView { background: transparent; alternate-background-color: rgba(255,255,255,10); }
+QHeaderView, QHeaderView::section, QTableCornerButton::section { background: transparent; }
+"""

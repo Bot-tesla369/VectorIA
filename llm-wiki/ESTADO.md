@@ -14,7 +14,7 @@ Referencias compartidas: [repositorios, arquitectura y precios API](REFERENCIAS.
 |---|---|
 | Lanzador y «Hay cambios · Reiniciar» | ✅ probado desde el menú de KDE |
 | Agentes, skills, carpetas como proyectos | ✅ |
-| APIs locales + «usar modelo en todos los agentes» | ✅ sin probar con un modelo real (Ollama no instalado) |
+| «usar modelo en todos los agentes» | ✅; sin modelos locales desde D-029 (sin GPU) |
 | MCP (vista, activación, permisos) | ✅ probado con servidor falso, no con uno real |
 | Plugins desde GitHub o carpeta | ✅ T-032 implementada; descarga real sin verificar |
 | Claude Code + Codex por terminal | Implementados C1–C4; piloto real T-039 pendiente |
@@ -30,7 +30,26 @@ Referencias compartidas: [repositorios, arquitectura y precios API](REFERENCIAS.
 - Prompt para ChatGPT (GPT-6.2 Sol, esfuerzo alto): «Lee ESTADO, REGLAS y PLAN-AGENTES; haz
   T-040 en el orden indicado, fase por fase con pruebas y commit».
 
+## Cambio directo con Daniel · Claude · 2026-11-29 (no toca el turno de ChatGPT)
+Daniel pidió en vivo terminales kitty nativas por modelo CLI desde Consola; ver **T-041**
+en [TAREAS](TAREAS.md). Sin commit: queda en el árbol de trabajo de `consolidacion-c02`
+junto con cambios ajenos sin confirmar de otra sesión (cristal/paneles responsivos en
+`main_window.py`, `theme.py`, `office.py`) que no se tocaron. 238 pruebas OK, 1 omitida.
+Abrir una ventana de kitty real con un CLI real queda sin probar aquí.
+
+Después, en la misma sesión directa, Daniel pidió más cambios de UI; ver **T-042**. Resumen:
+quitó Ollama (D-029, sin GPU); añadió `gemini-cli` (Antigravity) como proveedor Terminal
+seleccionable en Agentes, con modelo y esfuerzo, pero el chat lo rechaza hasta verificar G1;
+agentes activos por proyecto (casilla en Agentes, `.vectoria/agents_scope.json`); la barra de
+mensajes pasó a la columna central (ya no invade las barras laterales); y el separador del
+placeholder pasó de «·» a «*». **Esto cubre buena parte de A1/A4 de T-040** (tipo API/Terminal,
+proveedor filtrado por tipo, modelo y esfuerzo en el formulario): ChatGPT no necesita rehacerlo,
+solo lo que falta de A1–A4 (ver T-040). 240 pruebas OK, 1 omitida; app offscreen sin errores.
+Sin probar con Daniel en KDE real todavía.
+
 ## Decisiones nuevas de Daniel
+- **D-029** Sin modelos locales: sin tarjeta gráfica, serán lentos. Se quita Ollama; todo
+  agente usa una API en la nube o una sesión CLI oficial (Claude Code, Codex, Gemini/Antigravity).
 - **D-028** Integrar Claude Code y Codex con los planes, sin API: [PLAN-CLI.md](PLAN-CLI.md).
 - **D-025** MCP se ejecuta en el equipo; activación manual y permiso por herramienta.
 - **D-026** Claude y ChatGPT programan, cada uno en su turno (sustituye a D-009).
@@ -40,5 +59,7 @@ Referencias compartidas: [repositorios, arquitectura y precios API](REFERENCIAS.
 - **P-016** ¿Filtrar secretos también en archivos y resultados que leen los agentes? (T-019)
 - **P-017** ¿Separar por proyecto la memoria de los agentes globales? (T-020)
 - **P-018** ¿Fusionar `consolidacion-c02` en `main`?
-- **P-019** ¿Permitir una sesión interactiva del CLI en kitty con sus herramientas nativas? (K2)
+- **P-019** Resuelta 2026-11-29: Daniel pidió en directo terminales kitty nativas desde
+  Consola (ver T-041 y K0 en [PLAN-AGENTES](PLAN-AGENTES.md)). El puente de chat/oficina
+  virtual sigue abierto en K2.
 - **P-020** ¿Guardar sesiones de Codex en `~/.codex` para reanudarlas (`exec resume`)? (O4)

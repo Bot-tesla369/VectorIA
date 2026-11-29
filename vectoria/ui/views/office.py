@@ -254,7 +254,7 @@ class OfficeView(QWidget):
         lay.addLayout(head)
         body = QHBoxLayout()
         self.scene = QGraphicsScene(0, 0, SCENE_W, SCENE_H, self)
-        self.scene.setBackgroundBrush(QBrush(QColor(T.BG)))
+        self.scene.setBackgroundBrush(QBrush(QColor(0, 0, 0, 0)))
         self.view = QGraphicsView(self.scene)
         self.view.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.view.setFrameShape(QFrame.Shape.NoFrame)

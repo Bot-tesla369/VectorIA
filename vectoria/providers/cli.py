@@ -28,12 +28,17 @@ MAX_LINE = 1024 * 1024
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$")
 CLAUDE_MODELS = ["default", "fable", "opus", "sonnet", "haiku"]
+GEMINI_MODELS = ["default"]
 # Ubicaciones habituales fuera del PATH de una sesión gráfica (la app ChatGPT trae Codex).
 EXTRA_PATHS = {
     "claude": ["~/.local/bin/claude", "~/.claude/local/claude", "~/.npm-global/bin/claude"],
     "codex": ["/usr/lib/chatgpt/resources/codex", "/opt/ChatGPT/resources/codex",
               "~/.local/bin/codex", "~/.npm-global/bin/codex"],
+    "agy": ["~/.local/bin/agy", "~/.npm-global/bin/agy"],
 }
+# Id de proveedor → ejecutable (ver EXTRA_PATHS) y nombre para mensajes.
+PROFILE_BY_PID = {"claude-cli": "claude", "codex-cli": "codex", "gemini-cli": "agy"}
+PROFILE_NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Gemini (Antigravity)"}
 
 
 def resolve_command(profile: str) -> str | None:
@@ -62,7 +67,11 @@ def codex_models() -> list[str]:
 
 
 def known_models(pid: str) -> list[str]:
-    return CLAUDE_MODELS if pid == "claude-cli" else codex_models()
+    if pid == "claude-cli":
+        return CLAUDE_MODELS
+    if pid == "gemini-cli":
+        return GEMINI_MODELS
+    return codex_models()
 
 
 def cli_env() -> dict[str, str]:
@@ -76,7 +85,7 @@ class CliProvider(Provider):
     def __init__(self, pid: str, timeout: float | None = None,
                  command: list[str] | None = None, limit: int = 1024 * 1024):
         self.id, self.region = pid, "US"
-        self.profile = "claude" if pid == "claude-cli" else "codex"
+        self.profile = PROFILE_BY_PID.get(pid, "codex")
         self.command = command or [resolve_command(self.profile) or self.profile]
         self.timeout = min(max(timeout or 300, 1), 1800)
         self.limit = max(1024, min(limit, MAX_LINE))
@@ -87,9 +96,10 @@ class CliProvider(Provider):
 
     def test_connection(self) -> tuple[bool, str]:
         # No hace inferencia ni consume cuota. Autenticación: solo en el primer envío.
+        name = PROFILE_NAMES.get(self.profile, self.profile)
         ok = shutil.which(self.command[0]) is not None or os.access(self.command[0], os.X_OK)
         return ok, ("Ejecutable disponible; sesión y cuota sin verificar." if ok else
-                    f"No está instalado {self.profile} o no está en PATH.")
+                    f"No está instalado {name} o no está en PATH.")
 
     def check_subscription(self, cwd: str, cancel: threading.Event) -> None:
         args = (["auth", "status", "--json"] if self.profile == "claude" else
@@ -171,6 +181,14 @@ class CliProvider(Provider):
              on_event: Callable[[str], None] | None = None) -> ChatResponse:
         if cancel.is_set():
             raise ProviderError("cancelled")
+        if self.profile == "agy":
+            # G1 (llm-wiki/PLAN-AGENTES.md) sigue sin verificar: no hay confirmación de que
+            # Antigravity permita desactivar sus herramientas nativas en modo no interactivo.
+            # Hasta entonces, Gemini solo se usa desde Consola → terminal kitty (nativa, al
+            # margen de este protocolo).
+            raise ProviderError("config", "Gemini (Antigravity) por chat aún no está habilitado: "
+                                "falta verificar que pueda desactivar sus herramientas nativas. "
+                                "Úsalo por ahora desde Consola → «Abrir terminal».")
         payload = redact(self.prompt(req)).encode("utf-8")
         if len(payload) > MAX_INPUT:
             raise ProviderError("bad_request", "El contexto CLI supera 2 MiB.")

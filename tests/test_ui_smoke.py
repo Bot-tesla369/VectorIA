@@ -1,6 +1,7 @@
 """Smoke test de la UI con ``QT_QPA_PLATFORM=offscreen``."""
 from __future__ import annotations
 
+import json
 import os
 import time
 import unittest
@@ -10,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from helpers import TempHomeTestCase  # noqa: E402
 
-from PyQt6.QtCore import QtMsgType, qInstallMessageHandler  # noqa: E402
+from PyQt6.QtCore import Qt, QtMsgType, qInstallMessageHandler  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from vectoria import paths  # noqa: E402
@@ -285,6 +286,52 @@ class MainWindowSmokeTest(TempHomeTestCase):
         self.assertIn("binario", win.preview.note.text())
         win.close()
         self.assertEqual(_qt_messages, [], _qt_messages)
+
+    def test_project_agent_scope(self):
+        proj = self.home / "con_proyecto"
+        proj.mkdir()
+        pid = self.store.add_project("con_proyecto", str(proj))
+        win = self._window()
+        win.set_project(pid)
+        self.assertIn("claude", win.agents)                 # activo por defecto
+        view = win.agents_view
+        view.refresh()
+
+        def item_for(agent_id):
+            return next(view.list.item(i) for i in range(view.list.count())
+                        if view.list.item(i).data(Qt.ItemDataRole.UserRole) == agent_id)
+
+        item_for("claude").setCheckState(Qt.CheckState.Unchecked)
+        self.assertNotIn("claude", win.agents)               # desactivado: fuera del chat…
+        self.assertTrue(any(i.data(Qt.ItemDataRole.UserRole) == "claude"
+                            for i in [view.list.item(i) for i in range(view.list.count())]))
+        self.assertIn("claude", json.loads((proj / ".vectoria/agents_scope.json")
+                                           .read_text())["disabled"])
+        win.set_project(None)
+        self.assertIn("claude", win.agents)                  # … pero solo en ese proyecto
+        win.set_project(pid)
+        self.assertNotIn("claude", win.agents)
+        item_for("claude").setCheckState(Qt.CheckState.Checked)
+        self.assertIn("claude", win.agents)                  # reactivado
+
+    def test_quarter_screen(self):
+        win=self._window()
+        for width,height in ((940,480),(900,440),(1440,900),(900,440)):
+            win.resize(width,height); _app.processEvents()
+            for key in win.views:
+                win.go(key); _app.processEvents()
+                self.assertLessEqual(win.width(),width,key)
+                self.assertLessEqual(win.height(),height,key)
+                if width < 1000:
+                    self.assertFalse(win.sidebar.isVisible())
+                    self.assertFalse(win.right.isVisible())
+            print('VectorIA:',width,height,'real',win.width(),win.height(),'mínimo',win.minimumSizeHint().width(),win.minimumSizeHint().height())
+        win.go('chat'); _app.processEvents()
+        if os.environ.get("TILING_SCREENSHOT"):
+            win.grab().save(os.environ["TILING_SCREENSHOT"])
+        win.toggle_sidebar(); _app.processEvents()
+        self.assertTrue(win.sidebar.isVisible())
+        self.assertLessEqual(win.width(),900)
 
 
 if __name__ == "__main__":

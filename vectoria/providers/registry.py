@@ -28,6 +28,7 @@ log = logging.getLogger("vectoria.providers.registry")
 TYPES = ("openai_compat", "anthropic", "mock", "cli")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,31}$")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+CLI_IDS = ("claude-cli", "codex-cli", "gemini-cli")
 
 HEADER = """\
 # Proveedores de VectorIA. Editable desde la vista «APIs» o a mano.
@@ -45,6 +46,11 @@ DEFAULT_PROVIDERS: dict[str, dict[str, Any]] = {
     },
     "codex-cli": {
         "name": "Codex (sesión ChatGPT)", "type": "cli", "base_url": "", "region": "US",
+        "needs_key": False, "default_model": "default", "suggested_models": ["default"],
+        "timeout": 300,
+    },
+    "gemini-cli": {
+        "name": "Gemini (sesión Antigravity)", "type": "cli", "base_url": "", "region": "US",
         "needs_key": False, "default_model": "default", "suggested_models": ["default"],
         "timeout": 300,
     },
@@ -94,10 +100,6 @@ DEFAULT_PROVIDERS: dict[str, dict[str, Any]] = {
         # Preferencias de enrutado: no permitir que guarden datos. Para no pasar por
         # servidores en China, añade sus slugs (verifícalos en openrouter.ai) a "ignore".
         "extra_body": {"provider": {"data_collection": "deny"}},
-    },
-    "ollama": {
-        "name": "Ollama (local)", "type": "openai_compat", "base_url": "http://localhost:11434/v1",
-        "region": "LOCAL", "needs_key": False, "timeout": 600,
     },
     "mock": {
         "name": "Prueba (sin red)", "type": "mock", "base_url": "", "region": "LOCAL",
@@ -170,7 +172,7 @@ def validate(pid: str, raw: dict[str, Any], builtin: bool = False) -> ProviderCo
     if not isinstance(raw, dict):
         raise ConfigError(f"«{pid}»: debe ser un mapa.")
     ptype = raw.get("type", "openai_compat")
-    if pid in ("claude-cli", "codex-cli") and ptype != "cli":
+    if pid in CLI_IDS and ptype != "cli":
         raise ConfigError("Los proveedores oficiales CLI no pueden convertirse en proveedores API.")
     if ptype not in TYPES:
         raise ConfigError(f"«{pid}»: tipo «{ptype}» desconocido ({', '.join(TYPES)}).")
@@ -180,7 +182,7 @@ def validate(pid: str, raw: dict[str, Any], builtin: bool = False) -> ProviderCo
     needs_key = bool(raw.get("needs_key", True))
     base_url = str(raw.get("base_url", "")).strip()
     if ptype == "cli":
-        if pid not in ("claude-cli", "codex-cli") or region != "US" or needs_key:
+        if pid not in CLI_IDS or region != "US" or needs_key:
             raise ConfigError("Los CLI oficiales requieren su id original, región US y ninguna clave API.")
         if base_url or raw.get("pricing") or raw.get("headers") or raw.get("extra_body"):
             raise ConfigError("Los CLI usan la sesión oficial, sin URL, precios API ni cabeceras.")

@@ -30,7 +30,7 @@ class Composer(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("Composer")
-        self.setPlaceholderText("Escribe…  @agente · /comando   (Enter envía · Shift+Enter nueva línea)")
+        self.setPlaceholderText("Escribe…  @agente * /comando   (Enter envía · Shift+Enter nueva línea)")
         self.setTabChangesFocus(True)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.document().contentsChanged.connect(self._fit_height)

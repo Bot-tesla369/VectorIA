@@ -175,6 +175,19 @@ class CliTest(TempHomeTestCase):
             with self.assertRaises(ProviderError):
                 self.provider().argv(model, effort)
 
+    def test_gemini_cli_selectable_but_chat_pending_verification(self):
+        # Seleccionable en Agentes/APIs (A1–A4), pero G1 (PLAN-AGENTES.md) sigue sin
+        # verificar: el chat no debe lanzar el proceso de Antigravity todavía.
+        reg = ProviderRegistry(MemorySecretStore())
+        cfg = reg.get("gemini-cli")
+        self.assertEqual(cfg.type, "cli")
+        self.assertTrue(reg.has_key("gemini-cli"))
+        gemini = CliProvider("gemini-cli", command=["/no/existe/agy"])
+        self.assertEqual(gemini.profile, "agy")
+        with self.assertRaises(ProviderError) as cm:
+            gemini.chat(self.request(), None, threading.Event())
+        self.assertEqual(cm.exception.kind, "config")
+
     def test_models_from_codex_cache_and_command_outside_path(self):
         from vectoria.providers import cli
         codex_home = self.home / "codex"

@@ -11,11 +11,13 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, 
                              QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTabWidget,
                              QVBoxLayout, QWidget)
 
+from ...agents import scope
 from ...agents.definition import (COMMAND_MODES, DEFAULT_AGENT, ID_RE, ROLES, WRITE_MODES,
                                   AgentError, AgentRepository, new_agent_template, render,
                                   split_frontmatter)
 from ...agents.memory import AgentMemory, AgentMemoryError
 from ...agents.skills import SkillRepository
+from ...providers.cli import EFFORTS
 from ...providers.registry import ProviderRegistry
 from ...store import Store
 from ...tools.registry import LAST_BUILT_PHASE, TOOLS, availability_note
@@ -26,6 +28,9 @@ log = logging.getLogger("vectoria.ui.agents")
 
 ROLE_NAMES = {"orchestrator": "Orquestador", "worker": "Trabajador", "reviewer": "Revisor",
               "researcher": "Investigador"}
+KIND_NAMES = (("API", "api"), ("Terminal (CLI)", "cli"))
+EFFORT_NAMES = {"low": "Bajo", "medium": "Medio", "high": "Alto", "xhigh": "Muy alto",
+                "max": "Máximo"}
 
 
 def _checklist() -> QListWidget:
@@ -82,10 +87,19 @@ class AgentForm(QWidget):
         self.role = QComboBox()
         for r in ROLES:
             self.role.addItem(ROLE_NAMES[r], r)
+        self.kind = QComboBox()
+        for text, value in KIND_NAMES:
+            self.kind.addItem(text, value)
+        self.kind.currentIndexChanged.connect(lambda _=None: self._fill_providers(select=""))
         self.provider = QComboBox()
         self.provider.currentIndexChanged.connect(self._fill_models)
         self.model = QComboBox()
         self.model.setEditable(True)
+        self.effort = QComboBox()
+        self.effort.addItem("Por defecto", "")
+        for e in EFFORTS:
+            self.effort.addItem(EFFORT_NAMES.get(e, e), e)
+        self.effort.setToolTip("Nivel de razonamiento (Claude Code, Codex, Anthropic).")
         self.temp_on = QCheckBox("Fijar temperatura")
         self.temperature = QDoubleSpinBox()
         self.temperature.setRange(0, 2)
@@ -116,7 +130,8 @@ class AgentForm(QWidget):
         self.instructions = QPlainTextEdit()
         self.instructions.setMinimumHeight(180)
         for lbl, w in (("Id", self.id), ("Nombre", self.name), ("Rol", self.role),
-                       ("Proveedor", self.provider), ("Modelo", self.model)):
+                       ("Tipo", self.kind), ("Proveedor", self.provider), ("Modelo", self.model),
+                       ("Esfuerzo", self.effort)):
             form.addRow(lbl, w)
         form.addRow("Temperatura", self._wrap(trow))
         form.addRow("Máx. tokens", self.max_tokens)
@@ -140,6 +155,24 @@ class AgentForm(QWidget):
         w.setLayout(layout)
         return w
 
+    def _fill_providers(self, select: str = "") -> None:
+        """Repuebla «Proveedor» filtrado por «Tipo» (API/Terminal), a ``select`` si procede."""
+        want_cli = self.kind.currentData() == "cli"
+        self.provider.blockSignals(True)
+        self.provider.clear()
+        for cfg in self.registry.all():
+            if (cfg.type == "cli") == want_cli:
+                self.provider.addItem(f"{cfg.name} ({cfg.region})", cfg.id)
+        idx = self.provider.findData(select)
+        if idx < 0 and select:
+            cfg = self.registry.get(select)
+            label = f"{cfg.name} ({cfg.region})" if cfg else f"{select} (no existe)"
+            self.provider.addItem(label, select)
+            idx = self.provider.count() - 1
+        self.provider.setCurrentIndex(max(0, idx))
+        self.provider.blockSignals(False)
+        self._fill_models()
+
     def _fill_models(self) -> None:
         cfg = self.registry.get(self.provider.currentData() or "")
         current = self.model.currentText()
@@ -150,25 +183,22 @@ class AgentForm(QWidget):
         self.model.setCurrentText(current)
 
     def load(self, data: dict[str, Any], body: str) -> None:
-        known = {"id", "name", "role", "provider", "model", "temperature", "max_tokens", "tools",
-                 "permissions", "budget_daily_usd", "skills", "color", "mcp"}
+        known = {"id", "name", "role", "provider", "model", "effort", "temperature", "max_tokens",
+                 "tools", "permissions", "budget_daily_usd", "skills", "color", "mcp"}
         self._extra = {k: v for k, v in data.items() if k not in known}
         self.id.setText(str(data.get("id", "")))
         self.name.setText(str(data.get("name", "")))
         self.role.setCurrentIndex(max(0, self.role.findData(data.get("role", "worker"))))
-        self.provider.blockSignals(True)
-        self.provider.clear()
-        for cfg in self.registry.all():
-            self.provider.addItem(f"{cfg.name} ({cfg.region})", cfg.id)
-        idx = self.provider.findData(data.get("provider"))
-        if idx < 0 and data.get("provider"):
-            self.provider.addItem(f"{data.get('provider')} (no existe)", data.get("provider"))
-            idx = self.provider.count() - 1
-        self.provider.setCurrentIndex(max(0, idx))
-        self.provider.blockSignals(False)
+        provider_id = str(data.get("provider") or "")
+        cfg0 = self.registry.get(provider_id)
+        self.kind.blockSignals(True)
+        self.kind.setCurrentIndex(max(0, self.kind.findData("cli" if cfg0 and cfg0.type == "cli"
+                                                             else "api")))
+        self.kind.blockSignals(False)
         self.model.setCurrentText("")
-        self._fill_models()
+        self._fill_providers(provider_id)
         self.model.setCurrentText(str(data.get("model") or ""))
+        self.effort.setCurrentIndex(max(0, self.effort.findData(str(data.get("effort") or ""))))
         temp = data.get("temperature")
         self.temp_on.setChecked(temp is not None)
         self.temperature.setEnabled(temp is not None)
@@ -202,6 +232,8 @@ class AgentForm(QWidget):
             "role": self.role.currentData(), "provider": self.provider.currentData() or "",
             "model": self.model.currentText().strip(),
         }
+        if self.effort.currentData():
+            fm["effort"] = self.effort.currentData()
         if self.temp_on.isChecked():
             fm["temperature"] = round(self.temperature.value(), 2)
         fm["max_tokens"] = self.max_tokens.value()
@@ -303,13 +335,14 @@ class AgentsView(QWidget):
 
     def __init__(self, repo: AgentRepository, registry: ProviderRegistry, skills: SkillRepository,
                  store: Store, memory_factory, parent: QWidget | None = None,
-                 mcp_servers=lambda: []):
+                 mcp_servers=lambda: [], project_path=lambda: None):
         super().__init__(parent)
         self.repo = repo
         self.registry = registry
         self.skills = skills
         self.store = store
         self.memory_factory = memory_factory
+        self.project_path = project_path
         self.current: str | None = None
         self._last_tab = 0
         lay = QVBoxLayout(self)
@@ -318,7 +351,8 @@ class AgentsView(QWidget):
         lay.addWidget(label("Agentes", "H1"))
         lay.addWidget(label("Cada agente es un AGENT.md con su rol, modelo, herramientas, permisos y "
                             "presupuesto. Lo que no está permitido explícitamente está prohibido. "
-                            "Habla con uno escribiendo @id en la barra.", "Muted", wrap=True))
+                            "Habla con uno escribiendo @id en la barra. La casilla de la lista lo "
+                            "activa o no en el proyecto abierto.", "Muted", wrap=True))
         lay.addSpacing(8)
         split = QSplitter(Qt.Orientation.Horizontal)
         left = QWidget()
@@ -326,6 +360,7 @@ class AgentsView(QWidget):
         ll.setContentsMargins(0, 0, 0, 0)
         self.list = QListWidget()
         self.list.currentItemChanged.connect(self._on_select)
+        self.list.itemChanged.connect(self._toggle_project_agent)
         ll.addWidget(self.list, 1)
         new = button("＋ Nuevo agente", "Ghost")
         new.clicked.connect(self.new_agent)
@@ -368,12 +403,16 @@ class AgentsView(QWidget):
 
     def refresh(self, select: str | None = None) -> None:
         agents = self.repo.list()
+        off = scope.disabled(self.project_path())
         self.list.blockSignals(True)
         self.list.clear()
         for a in agents:
             it = QListWidgetItem(f"{a.name}  ·  {ROLE_NAMES.get(a.role, a.role)}")
             it.setIcon(QIcon(dot_pixmap(a.color, 10)))
-            it.setToolTip(f"@{a.id} · {a.provider}/{a.model or 'sin modelo'}")
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Unchecked if a.id in off else Qt.CheckState.Checked)
+            it.setToolTip(f"@{a.id} · {a.provider}/{a.model or 'sin modelo'}\n"
+                          "Casilla: activo en el proyecto abierto.")
             it.setData(Qt.ItemDataRole.UserRole, a.id)
             self.list.addItem(it)
         for aid, errs in self.repo.errors.items():
@@ -393,6 +432,13 @@ class AgentsView(QWidget):
         if not item:
             return
         self.open_agent(item.data(Qt.ItemDataRole.UserRole))
+
+    def _toggle_project_agent(self, item: QListWidgetItem) -> None:
+        aid = item.data(Qt.ItemDataRole.UserRole)
+        if not aid:
+            return
+        scope.set_enabled(self.project_path(), aid, item.checkState() == Qt.CheckState.Checked)
+        self.agents_changed.emit()
 
     def open_agent(self, agent_id: str) -> None:
         self.current = agent_id

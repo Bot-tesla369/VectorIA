@@ -481,7 +481,7 @@ class RegistryTest(TempHomeTestCase):
         self.assertEqual(reg.get("deepseek").region, "CN")
         self.assertTrue(reg.has_key("anthropic"))
         self.assertFalse(reg.has_key("openai"))
-        self.assertTrue(reg.has_key("ollama"))  # no necesita clave
+        self.assertTrue(reg.has_key("codex-cli"))  # no necesita clave
 
     def test_validation(self):
         bad = [("X!", {"base_url": "https://a.b"}),
