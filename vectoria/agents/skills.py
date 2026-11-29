@@ -6,6 +6,7 @@ Son solo texto (nunca se ejecutan). En el contexto entra el catálogo
 from __future__ import annotations
 
 import logging
+import json
 import re
 import shutil
 from dataclasses import dataclass
@@ -117,9 +118,90 @@ class SkillRepository:
     def get(self, name: str) -> Skill | None:
         return next((s for s in self.list() if s.name == name), None)
 
+    def shared_names(self) -> set[str]:
+        """Skills compartidas por instalaciones; no modifica AGENT.md de ningún agente."""
+        names = set()
+        for p in paths.plugins_dir().glob('*/record.json'):
+            try:
+                record = json.loads(p.read_text(encoding='utf-8'))
+                if record.get('shared') is True:
+                    names.update(n for n in record.get('skills', []) if isinstance(n, str))
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+        return names
+
+    def allowed_names(self, assigned: list[str]) -> set[str]:
+        return set(assigned) | self.shared_names()
+
+    def package_root(self, name: str) -> Path | None:
+        for p in paths.plugins_dir().glob('*/record.json'):
+            try:
+                record = json.loads(p.read_text(encoding='utf-8'))
+                relative = record.get('packages', {}).get(name)
+                if relative:
+                    root = paths.config_dir() / relative
+                    expected = p.parent / 'resources'
+                    if root.resolve().is_relative_to(expected.resolve()) and root.is_dir():
+                        return root
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+        return None
+
+    def native_catalog(self, assigned: list[str]) -> str:
+        """Rutas del catálogo para CLI nativos; el cuerpo se lee solo bajo demanda."""
+        allowed = self.allowed_names(assigned)
+        rows = []
+        for skill in self.list():
+            if skill.name in allowed:
+                rows.append(f'- {skill.name}: {skill.description} · {skill.path / "SKILL.md"}')
+                package = self.package_root(skill.name)
+                if package:
+                    rows.append(f'  Raíz de recursos de texto: {package}')
+        if not rows:
+            return ''
+        return ('Skills disponibles en VectorIA. Lee el SKILL.md necesario y sus referencias '
+                'bajo demanda. El paquete solo conserva texto; scripts, PDF y comprimidos '
+                'no están instalados. No afirmes haberlos ejecutado o consultado.\n' + '\n'.join(rows))
+
+    def read_support(self, skill: Skill, relative: str, query: str = '') -> str:
+        """Texto acotado; plugin/ permite recursos compartidos del paquete instalado."""
+        root = skill.path
+        if relative.startswith('plugin/'):
+            root = self.package_root(skill.name)
+            if root is None:
+                raise SkillError('No hay recursos de paquete instalados para esta skill.')
+            relative = relative[len('plugin/'):]
+        rel = Path(relative)
+        target = root / rel
+        if (rel.is_absolute() or '..' in rel.parts or
+                any(p.is_symlink() for p in [target, *target.parents]) or
+                not target.resolve().is_relative_to(root.resolve())):
+            raise SkillError('Ruta de apoyo fuera de la skill o con enlaces.')
+        if target.suffix not in {'.md', '.txt', '.json', '.yaml', '.yml'} or not target.is_file():
+            raise SkillError('Solo se leen archivos de texto de apoyo existentes.')
+        if target.stat().st_size > 32 * 1024 * 1024 or target.stat().st_mode & 0o111:
+            raise SkillError('Archivo demasiado grande o ejecutable.')
+        if query:
+            matches, size = [], 0
+            with target.open(encoding='utf-8') as stream:
+                for number, line in enumerate(stream, 1):
+                    if query.casefold() in line.casefold():
+                        hit = f'{number}: {line[:2000]}'
+                        matches.append(hit)
+                        size += len(hit)
+                        if size >= MAX_BODY_CHARS:
+                            break
+            return ''.join(matches)[:MAX_BODY_CHARS] or 'Sin coincidencias en este recurso.'
+        with target.open(encoding='utf-8') as stream:
+            text = stream.read(MAX_BODY_CHARS + 1)
+        if '\0' in text:
+            raise SkillError('El archivo no es texto.')
+        return text[:MAX_BODY_CHARS] + ('\n… Usa query para buscar en todo el recurso.'
+                                        if len(text) > MAX_BODY_CHARS else '')
+
     def catalog(self, allowed: list[str]) -> str:
         """Catálogo (nombre + descripción) de las skills permitidas al agente."""
-        items = [s for s in self.list() if s.name in set(allowed)]
+        items = [s for s in self.list() if s.name in self.allowed_names(allowed)]
         return "\n".join(f"- **{s.name}**: {s.description}" for s in items)
 
     def create(self, name: str, description: str, body: str) -> Skill:

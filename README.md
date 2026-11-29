@@ -274,28 +274,47 @@ templates/  sandbox/  tests/  docs/adr/
 4. Herramientas seguras y sandbox ✅ · 5. Oficina virtual ✅ · 6. Extras (dictado, MCP, plugins…)
 
 
-## Plugins y skills desde GitHub o una carpeta
-En **Plugins**, pega una URL pública `https://github.com/dueño/repo` (opcional
-`/tree/rama/carpeta`, con rama de un solo segmento) o elige una carpeta. Pulsa **Examinar**,
-marca componentes y usa **Instalar selección**. Descarga e importación van en un hilo; la
-clonación tiene límite de 60 s y vigilancia de 64 MiB, sin submódulos ni hooks. No hay login.
+## Plugins y skills desde GitHub o una carpeta 🧩
 
-Se descubren `SKILL.md`, `agents/*.md`, `.mcp.json`, `mcpServers` inline o por ruta del manifiesto,
-y plugins de marketplace con origen local al repo. Los orígenes externos del marketplace y
-rutas personalizadas no reconocidas se señalan; no se descargan en cadena.
-Skills: solo texto UTF-8 (`.md .txt .json .yaml .yml`), sin scripts, enlaces ni ejecutables;
-20 MiB/1000 entradas por carpeta y 1 MiB por archivo. Agentes: proveedor/modelo del agente
-activo, solo lectura y memoria, sin red, escritura ni comandos. MCP se añade **sin activar**
-y sin permiso en privado; revísalo y actívalo por separado en MCP. Hooks/comandos/scripts
-se muestran como omitidos, nunca se ejecutan durante la importación. No se sobrescribe.
+En **Plugins**, pega `https://github.com/dueño/repo.git` (también `dueño/repo`) y pulsa
+**Vincular GitHub**, o usa **Elegir carpeta…** para una descarga local. Se descubre el catálogo
+y se marcan las skills; revisa y pulsa **Instalar selección**. «Compartir skills con los agentes
+de VectorIA» viene marcado: los agentes con `use_skill` reciben su nombre y descripción y
+cargan instrucciones y referencias bajo demanda, sin editar sus archivos `AGENT.md`.
+Los agentes Terminal del chat reciben el catálogo con rutas para leerlas mediante su CLI.
+Esto no instala plugins en la configuración personal de Claude Code, Codex ni Gemini.
 
-Selecciona una instalación y pulsa **Quitar** para mover sus archivos a papelera. Si editaste
-un archivo instalado o su configuración MCP, se detiene con aviso para conservar tu edición.
-El registro guarda origen, commit descargado y archivos propios. La clonación real queda
-sin verificar; las pruebas usan carpetas sintéticas sin red. Formato contrastado el 2026-11-25
-con [manifiestos oficiales](https://code.claude.com/docs/en/plugins/manifest-reference) y
-[marketplaces oficiales](https://code.claude.com/docs/en/plugins/create-marketplace); se soporta
-este subconjunto declarativo, no la ejecución de plugins de Claude Code.
+Selecciona una instalación y pulsa **↻ Actualizar selección**, o **↻ Actualizar todos**.
+VectorIA vuelve a descargar el origen o relee la carpeta local, conserva la selección inicial
+y la rama/subcarpeta y muestra el commit instalado. Si modificaste un archivo propio o el MCP,
+se detiene para preservar tu edición. Un error de descarga o validación conserva la instalación;
+un error de escritura intenta restaurar sus archivos anteriores. Las actualizaciones de distintos
+plugins son independientes. No hay actualización periódica ni se añaden componentes nuevos a
+una selección ya instalada. **Quitar selección…** mueve sus archivos a la papelera de plugins.
+
+Se leen `.agents/plugins/marketplace.json` (Codex/ChatGPT) y `.claude-plugin/marketplace.json`,
+con fuentes locales `./ruta` o `{ "source": "local", "path": "./ruta" }`, así como carpetas con
+`SKILL.md`, `agents/*.md`, `.mcp.json` y manifiestos `plugin.json`, `.codex-plugin/plugin.json`
+o `.claude-plugin/plugin.json`. Los orígenes externos del catálogo se señalan y se importan
+aparte. Es compatibilidad con ese subconjunto declarativo; no reproduce todo el host ChatGPT.
+Formato consultado: [documentación oficial](https://developers.openai.com/plugins/build/plugins).
+
+Descarga, instalación y actualización se ejecutan fuera del hilo gráfico. Solo GitHub público
+HTTPS, sin solicitar contraseña, sin submódulos ni hooks: 60 s / 192 MiB durante la descarga,
+128 MiB / 1000 entradas de contenido. Se aceptan enlaces `/tree/rama/carpeta` con rama de un
+segmento. Una skill admite 20 MiB y archivos de 1 MiB; los recursos de texto compartidos del
+paquete admiten 32 MiB por archivo, para diccionarios. No se copian enlaces ni ejecutables.
+
+Solo se importa texto UTF-8 (`.md .txt .json .yaml .yml`). Se conserva una copia de recursos de
+texto del paquete en el registro de la instalación. `use_skill(name, path="referencia.md")`
+lee apoyo de la skill; `path="plugin/dictionaries/recurso.txt", query="palabra"` busca en un
+recurso compartido con números de línea y salida acotada. Scripts, PDF y comprimidos se
+omiten: una skill que los necesita tiene esa funcionalidad pendiente y debe indicarlo.
+Los agentes importados conservan solo lectura y memoria. MCP se añade **sin activar**, sin
+permiso en privado; revísalo en **MCP**. Nunca se ejecuta código al importar o actualizar.
+
+Prueba con `Bot-tesla369/Plugins-for-IA.git`: ocho skills y sus recursos de texto. Los resultados
+y límites de la validación están en [T-045](llm-wiki/TAREAS.md).
 
 ## Ventanas en mosaico 🖥️
 

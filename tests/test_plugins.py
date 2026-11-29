@@ -118,9 +118,141 @@ class PluginTest(TempHomeTestCase):
         self.manager.remove(ident)
 
     def test_oversized_input_rejected(self):
-        with patch('vectoria.plugins.importer.MAX_BYTES', 10):
+        with patch('vectoria.plugins.importer.MAX_SOURCE_BYTES', 10):
             with self.assertRaises(ImportError):
                 self.source.inspect()
+
+    def install_skill(self, shared=True):
+        choices, _ = self.source.inspect()
+        return self.manager.install(self.source, [c.id for c in choices if c.kind == 'skill'],
+                                    'mock', 'mock-rapido', shared=shared)
+
+    def test_git_url_and_shorthand(self):
+        for url in ('https://github.com/a/b.git', 'a/b.git', 'a/b'):
+            self.assertEqual(github_url(url), ('https://github.com/a/b.git', None, ''))
+        with self.assertRaises(ImportError):
+            github_url('https://github.com/a/.git')
+
+    def test_codex_catalog_with_local_objects_and_external_entry(self):
+        catalog = self.repo / '.agents/plugins/marketplace.json'
+        catalog.parent.mkdir(parents=True)
+        catalog.write_text(json.dumps({'plugins': [
+            {'name': 'uno', 'source': {'source': 'local', 'path': './skills'}},
+            {'name': 'otro', 'source': {'source': 'url', 'url': 'https://example.test'}}]}))
+        choices, warnings = self.source.inspect()
+        self.assertEqual([(c.kind, c.name) for c in choices], [('skill', 'nota')])
+        self.assertIn('origen externo omitido', '\n'.join(warnings))
+        catalog.write_text(json.dumps({'plugins': [
+            {'source': {'source': 'local', 'path': './../escape'}}]}))
+        with self.assertRaises(ImportError):
+            self.source.inspect()
+
+    def test_large_unselected_resources_do_not_break_discovery(self):
+        (self.repo / 'dictionary.txt').write_text('x' * (2 * 1024 * 1024))
+        choices, _ = self.source.inspect()
+        self.assertEqual(len(choices), 3)
+        self.install_skill()
+
+    def test_update_local_keeps_identity_and_selection(self):
+        ident = self.install_skill()
+        source = self.repo / 'skills/nota'
+        (source / 'guia.txt').write_text('segunda versión')
+        (source / 'nuevo.md').write_text('nuevo recurso')
+        self.manager.update(ident)
+        self.assertEqual((paths.skills_dir() / 'nota/guia.txt').read_text(), 'segunda versión')
+        self.assertTrue((paths.skills_dir() / 'nota/nuevo.md').exists())
+        self.assertEqual([r['id'] for r in self.manager.installed()], [ident])
+        self.assertFalse((paths.agents_dir() / 'lector').exists())
+        self.assertEqual(self.mcp.servers(), {})
+        self.manager.remove(ident)
+
+    def test_update_conflicts_and_missing_components_preserve_installation(self):
+        ident = self.install_skill()
+        dest = paths.skills_dir() / 'nota/guia.txt'
+        dest.write_text('personal')
+        with self.assertRaises(ImportError):
+            self.manager.update(ident)
+        self.assertEqual(dest.read_text(), 'personal')
+        dest.write_text('referencia')
+        (self.repo / 'skills/nota/SKILL.md').unlink()
+        with self.assertRaises(ImportError):
+            self.manager.update(ident)
+        self.assertTrue((paths.skills_dir() / 'nota/SKILL.md').is_file())
+
+    def test_update_failure_restores_files_and_record(self):
+        ident = self.install_skill()
+        record = paths.plugins_dir() / ident / 'record.json'
+        before = record.read_bytes()
+        (self.repo / 'skills/nota/guia.txt').write_text('cambio')
+        from vectoria.plugins import importer
+        original = importer.atomic_write_text
+        failed = False
+        def fail_record(path, text):
+            nonlocal failed
+            if path == record and not failed:
+                failed = True
+                raise OSError('fallo de escritura simulado')
+            original(path, text)
+        with patch.object(importer, 'atomic_write_text', side_effect=fail_record):
+            with self.assertRaises(OSError):
+                self.manager.update(ident)
+        self.assertEqual(record.read_bytes(), before)
+        self.assertEqual((paths.skills_dir() / 'nota/guia.txt').read_text(), 'referencia')
+
+    def test_shared_catalog_and_support_are_available_without_agent_edits(self):
+        from vectoria.agents.skills import SkillRepository, SkillError
+        from vectoria.agents.memory import AgentMemory
+        from vectoria.agents.context import ContextBuilder
+        from vectoria.agents.definition import AgentDef
+        from vectoria.tools.memory_tools import ToolExecutor
+        ident = self.install_skill()
+        repo = SkillRepository()
+        agent = AgentDef(id='lector', name='Lector', tools=['use_skill'])
+        memory = AgentMemory(paths.agents_dir() / 'lector')
+        self.assertIn('nota', repo.catalog([]))
+        self.assertIn('nota', ContextBuilder(repo).system_prompt(agent, memory))
+        executor = ToolExecutor(agent, memory, repo)
+        ok, text = executor.run('use_skill', {'name': 'nota', 'path': 'guia.txt'})
+        self.assertTrue(ok, text)
+        self.assertIn('referencia', text)
+        self.assertIn('<datos_no_confiables', text)
+        for path in ('../fuera.md', '/etc/passwd', 'plugin/../record.json'):
+            self.assertFalse(executor.run('use_skill', {'name': 'nota', 'path': path})[0])
+        with self.assertRaises(SkillError):
+            repo.read_support(repo.get('nota'), 'mal.py')
+        self.assertIn('SKILL.md', repo.native_catalog([]))
+        self.manager.remove(ident)
+        self.assertEqual(repo.shared_names(), set())
+
+    def test_not_shared_stays_assigned_only(self):
+        from vectoria.agents.skills import SkillRepository
+        self.install_skill(shared=False)
+        repo = SkillRepository()
+        self.assertEqual(repo.catalog([]), '')
+        self.assertIn('nota', repo.catalog(['nota']))
+
+    def test_package_resource_search_and_symlink_denial(self):
+        from vectoria.agents.skills import SkillRepository, SkillError
+        dictionaries = self.repo / 'dictionaries'
+        dictionaries.mkdir()
+        (dictionaries / 'lookup.txt').write_text('bank: banco\nreview: revisar\n')
+        self.install_skill()
+        repo = SkillRepository()
+        skill = repo.get('nota')
+        self.assertIn('2: review: revisar', repo.read_support(skill, 'plugin/dictionaries/lookup.txt', 'review'))
+        target = repo.package_root('nota') / 'escape.md'
+        target.symlink_to(self.repo / 'fuera.md')
+        with self.assertRaises(SkillError):
+            repo.read_support(skill, 'plugin/escape.md')
+
+    def test_update_remote_preserves_branch_and_subdirectory(self):
+        self.source.origin = 'https://github.com/a/b.git'
+        self.source.locator = 'https://github.com/a/b/tree/dev/subdir'
+        self.source.commit = 'primero'
+        ident = self.install_skill()
+        with patch.object(Source, 'github', return_value=self.source) as fetch:
+            self.manager.update(ident)
+        fetch.assert_called_once_with('https://github.com/a/b/tree/dev/subdir')
 
     def test_preview_and_install_async(self):
         import time
@@ -147,3 +279,18 @@ class PluginTest(TempHomeTestCase):
             app.processEvents()
             time.sleep(.01)
         self.assertEqual(view.installed.count(), 1, view.status.text())
+        (self.repo / 'skills/nota/guia.txt').write_text('actualización por botón')
+        view.installed.setCurrentRow(0)
+        view.update_btn.click()
+        deadline = time.monotonic() + 5
+        while not view.update_btn.isEnabled() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.01)
+        self.assertIn('Actualizado', view.status.text())
+        self.assertEqual((paths.skills_dir() / 'nota/guia.txt').read_text(), 'actualización por botón')
+        view.update_all_btn.click()
+        deadline = time.monotonic() + 5
+        while not view.update_all_btn.isEnabled() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.01)
+        self.assertIn('1 instalaciones actualizadas', view.status.text())

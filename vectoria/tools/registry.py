@@ -44,7 +44,10 @@ TOOLS: dict[str, ToolInfo] = {t.name: t for t in [
              _obj(name={**S, "description": "Nombre del recuerdo (tal como aparece en el índice)"}),
              required=("name",)),
     ToolInfo("use_skill", "Carga las instrucciones completas de una skill de tu catálogo.",
-             _obj(name={**S, "description": "Nombre de la skill"}), required=("name",)),
+             _obj(name={**S, "description": "Nombre de la skill"},
+                  path={**S, "description": "Archivo de apoyo relativo a la skill, o plugin/ruta (opcional)"},
+                  query={**S, "description": "Buscar texto en el recurso completo (opcional)"}),
+             required=("name",)),
     # --- archivos (Fase 4)
     ToolInfo("read_file", "Lee un archivo del proyecto.", _obj(path=S), required=("path",), phase=4),
     ToolInfo("list_dir", "Lista una carpeta del proyecto.", _obj(path=S), phase=4),

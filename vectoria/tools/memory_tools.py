@@ -10,7 +10,7 @@ from typing import Any, Callable
 from ..agents.base_prompt import UNTRUSTED_CLOSE, wrap_untrusted
 from ..agents.definition import AgentDef
 from ..agents.memory import AgentMemory, AgentMemoryError
-from ..agents.skills import SkillRepository
+from ..agents.skills import SkillRepository, SkillError
 from ..providers.base import ToolSpec
 from .registry import TOOLS, IMPLEMENTED_PHASE, validate_args
 
@@ -119,14 +119,26 @@ class ToolExecutor:
         # Lo escribió un agente, quizá a partir de contenido externo.
         return True, wrap_untrusted(f"{fact.title}\n\n{fact.body}", f"memoria:{name}")
 
-    def _use_skill(self, name: str) -> tuple[bool, str]:
-        if name not in self.agent.skills:
+    def _use_skill(self, name: str, path: str = "", query: str = "") -> tuple[bool, str]:
+        if name not in self.skills.allowed_names(self.agent.skills):
             return False, f"La skill «{name}» no está en tu catálogo."
         skill = self.skills.get(name)
         if skill is None:
             return False, f"La skill «{name}» no está instalada."
+        if path:
+            try:
+                return True, wrap_untrusted(self.skills.read_support(skill, path, query), f'skill:{name}/{path}')
+            except (SkillError, UnicodeError) as error:
+                return False, str(error)
         files = skill.support_files()
         extra = f"\n\nArchivos de apoyo: {', '.join(files)}" if files else ""
+        extra += "\nLee un archivo de apoyo con use_skill(name, path=\"ruta relativa\")."
+        package = self.skills.package_root(name)
+        if package:
+            extra += (f"\nPaquete de texto instalado: {package}. "
+                      "Lee sus recursos con path=\"plugin/ruta\" y query opcional. "
+                      "Scripts, PDF y archivos comprimidos no están disponibles; "
+                      "no afirmes haberlos ejecutado o consultado.")
         # El cuerpo de la skill lo escribió el usuario, pero puede venir importado:
         # se entrega como datos para que no pueda ampliar permisos.
         return True, wrap_untrusted(skill.body() + extra, f"skill:{name}")

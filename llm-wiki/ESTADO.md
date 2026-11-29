@@ -63,3 +63,12 @@ proyecto quedan pendientes de ese piloto.
   Consola (ver T-041 y K0 en [PLAN-AGENTES](PLAN-AGENTES.md)). El puente de chat/oficina
   virtual sigue abierto en K2.
 - **P-020** ¿Guardar sesiones de Codex en `~/.codex` para reanudarlas (`exec resume`)? (O4)
+
+## Último relevo · ChatGPT · 2026-11-29 · T-045 🧩
+- Corregidos catálogo Codex/ChatGPT y rechazo por diccionarios grandes de Plugins-for-IA.
+- Vincular `.git` o `dueño/repo`, actualizar uno/todos; preserva selección y ediciones locales.
+- Ocho skills instaladas y compartidas; referencias y diccionarios de texto bajo demanda.
+- 262 pruebas ejecutadas, OK, una omitida; descarga/instalación/actualización real aisladas OK.
+- Lanzador ya apunta al checkout. Pendiente `Ctrl+Shift+R` en la sesión KDE abierta y uso real.
+- Se conservaron los cambios previos T-043/T-044; el catálogo para el puente está en ese árbol.
+- Turno siguiente: Claude. Prompt: «Lee T-045; con Daniel valida reinicio, Plugins y lectura de una skill».

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +30,8 @@ TEXT = {'.md', '.txt', '.json', '.yaml', '.yml'}
 MAX_BYTES = 20 * 1024 * 1024
 MAX_FILE = 1024 * 1024
 MAX_FILES = 1000
+MAX_SOURCE_BYTES = 128 * 1024 * 1024
+MAX_RESOURCE_FILE = 32 * 1024 * 1024
 
 
 class ImportError(ValueError):
@@ -36,12 +39,17 @@ class ImportError(ValueError):
 
 
 def github_url(url: str) -> tuple[str, str | None, str]:
-    u = urlsplit(url.strip())
+    url = url.strip()
+    if re.fullmatch(r'[\w.-]+/[\w.-]+', url):
+        url = 'https://github.com/' + url
+    u = urlsplit(url)
     if u.scheme != 'https' or u.netloc != 'github.com' or u.query or u.fragment:
         raise ImportError('Solo se admite https://github.com/dueño/repo[/tree/rama/carpeta].')
     parts = unquote(u.path).strip('/').split('/')
     if len(parts) < 2 or any(not re.fullmatch(r'[\w.-]+', p) or p in ('.', '..') for p in parts):
         raise ImportError('Ruta de GitHub inválida.')
+    if not parts[1].removesuffix('.git') or parts[1].removesuffix('.git') in ('.', '..'):
+        raise ImportError('Nombre de repositorio inválido.')
     branch, sub = None, ''
     if len(parts) > 2:
         if len(parts) < 4 or parts[2] != 'tree':
@@ -87,13 +95,15 @@ class Component:
     name: str
     source: Path
     value: dict = field(default_factory=dict)
+    package: Path | None = None
 
 
 class Source:
     """Conserva el temporal hasta cerrar la vista previa."""
-    def __init__(self, root: Path, origin: str, commit: str = '', temporary=None):
+    def __init__(self, root: Path, origin: str, commit: str = '', temporary=None, locator: str = ''):
         self.root, self.origin, self.commit = root, origin, commit
         self.temporary = temporary
+        self.locator = locator or origin
 
     def close(self):
         if self.temporary:
@@ -129,11 +139,12 @@ class Source:
                         # Incluye .git y el log; no retener stdout ilimitado en RAM.
                         size = sum(p.stat().st_size for p in base.rglob('*')
                                    if p.is_file() and not p.is_symlink())
-                        if size > 64 * 1024 * 1024 or time.monotonic() > deadline:
-                            raise ImportError('Descarga detenida por tiempo o tamaño (60 s / 64 MiB).')
+                        if size > 192 * 1024 * 1024 or time.monotonic() > deadline:
+                            raise ImportError('Descarga detenida por tiempo o tamaño (60 s / 192 MiB).')
                         time.sleep(.1)
                     if proc.returncode:
-                        raise ImportError('No se pudo clonar el repositorio público o la rama.')
+                        raise ImportError('No se pudo descargar el repositorio público o la rama. '
+                                              'Comprueba la URL, la red y que sea público; no se solicita contraseña.')
                 finally:
                     if proc.poll() is None:
                         try:
@@ -146,37 +157,47 @@ class Source:
             root = _inside(base / 'repo', sub)
             if not root.is_dir():
                 raise ImportError('La subcarpeta no existe.')
-            _inventory(root)
-            return cls(root, remote, commit, temp)
+            _inventory(root, MAX_SOURCE_BYTES)
+            return cls(root, remote, commit, temp, locator=(remote + f'/tree/{branch}' + (f'/{sub}' if sub else '') if branch else remote))
         except Exception:
             temp.cleanup()
             raise
 
     def inspect(self) -> tuple[list[Component], list[str]]:
         components, warnings = [], []
-        files = _inventory(self.root)
-        marketplace = self.root / '.claude-plugin/marketplace.json'
+        files = _inventory(self.root, MAX_SOURCE_BYTES)
+        marketplaces = [self.root / rel for rel in (
+            '.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json')]
+        marketplace = next((p for p in marketplaces if p in files), None)
         roots = [self.root]
-        if marketplace in files:
+        if marketplace:
             data = _json(marketplace)
             roots = []
-            for entry in data.get('plugins', []):
+            entries = data.get('plugins', [])
+            if not isinstance(entries, list):
+                raise ImportError('plugins debe ser una lista.')
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise ImportError('Entrada de marketplace inválida.')
                 name, src = str(entry.get('name', '?')), entry.get('source')
+                if isinstance(src, dict) and src.get('source') == 'local':
+                    src = src.get('path')
                 if isinstance(src, str) and src.startswith('./'):
                     folder = _inside(self.root, src)
                     if folder.is_dir():
                         roots.append(folder)
                         warnings.append(f'Marketplace: {name}')
+                    else:
+                        warnings.append(f'Marketplace: {name} — carpeta inexistente: {src}')
                 else:
                     warnings.append(f'Marketplace: {name} — origen externo omitido; impórtalo aparte.')
         for root in dict.fromkeys(roots):
-            plugin_files = _inventory(root)
+            plugin_files = _inventory(root, MAX_SOURCE_BYTES)
             for p in plugin_files:
-                if p.stat().st_size > MAX_FILE:
-                    raise ImportError('Archivo demasiado grande para importar.')
                 if p.name == 'SKILL.md' and not p.stat().st_mode & 0o111:
                     skill = parse_skill(p.parent)
-                    components.append(Component(str(p.relative_to(self.root)), 'skill', skill.name, p.parent))
+                    components.append(Component(str(p.relative_to(self.root)), 'skill', skill.name, p.parent,
+                                                package=root))
                 elif (p.parent.name == 'agents' and p.suffix == '.md'
                       and not p.stat().st_mode & 0o111):
                     components.append(Component(str(p.relative_to(self.root)), 'agent', p.stem, p))
@@ -186,9 +207,11 @@ class Source:
             configs = []
             if (root / '.mcp.json').is_file():
                 configs.append(_json(_inside(root, '.mcp.json')))
-            manifest = root / '.claude-plugin/plugin.json'
-            if manifest.is_file():
-                meta = _json(_inside(root, '.claude-plugin/plugin.json'))
+            manifests = [root / rel for rel in ('plugin.json', '.codex-plugin/plugin.json',
+                                                 '.claude-plugin/plugin.json')]
+            manifest = next((p for p in manifests if p.is_file()), None)
+            if manifest:
+                meta = _json(_inside(root, str(manifest.relative_to(root))))
                 raw = meta.get('mcpServers')
                 if isinstance(raw, str):
                     configs.append(_json(_inside(root, raw)))
@@ -222,6 +245,7 @@ def _json(path: Path) -> dict:
 class PluginManager:
     def __init__(self, mcp: McpManager):
         self.mcp = mcp
+        self._lock = threading.RLock()
 
     def installed(self) -> list[dict]:
         records = []
@@ -235,18 +259,26 @@ class PluginManager:
                 records.append(record)
         return records
 
-    def install(self, source: Source, selected: list[str], provider: str, model: str) -> str:
+    def _prepare(self, source: Source, selected: list[str], provider: str, model: str,
+                 previous: dict | None = None, ident: str = ""):
         choices, _ = source.inspect()
         wanted = set(selected)
         if not wanted or not wanted <= {c.id for c in choices}:
             raise ImportError('Selecciona componentes válidos.')
         servers = json.loads(self.mcp.config_text() or '{"mcpServers":{}}')
-        original = json.loads(json.dumps(servers))
-        additions, copies = {}, {}
+        previous = previous or {'files': {}, 'mcp': {}}
+        for name in previous['mcp']:
+            servers['mcpServers'].pop(name, None)
+        additions, copies, packages = {}, {}, {}
+        choices_packages = {}
         for c in choices:
             if c.id not in wanted:
                 continue
             if c.kind == 'skill':
+                if c.package is not None:
+                    key = hashlib.sha256(str(c.package.relative_to(source.root)).encode()).hexdigest()[:16]
+                    packages[c.name] = f'plugins/{ident}/resources/{key}'
+                    choices_packages[key] = c.package
                 for p in _inventory(c.source):
                     rel = p.relative_to(c.source)
                     if (p.suffix not in TEXT or p.stat().st_mode & 0o111 or
@@ -264,7 +296,8 @@ class PluginManager:
                     if dest in copies:
                         raise ImportError('Dos componentes usan el mismo destino.')
                     copies[dest] = data
-                if (paths.skills_dir() / c.name).exists():
+                if ((paths.skills_dir() / c.name).exists() and
+                        f'skills/{c.name}/SKILL.md' not in previous['files']):
                     raise ImportError(f'La skill {c.name} ya existe; no se sobrescribe.')
             elif c.kind == 'agent':
                 if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{1,31}', c.name):
@@ -279,7 +312,7 @@ class PluginManager:
                         raise ImportError('Frontmatter sin cerrar.')
                     body = parts[2]
                 fm = dict(id=c.name, name=c.name, role='worker', provider=provider, model=model,
-                          tools=['read_file', 'list_dir', 'search_text', 'remember', 'recall'],
+                          tools=['read_file', 'list_dir', 'search_text', 'remember', 'recall', 'use_skill'],
                           permissions={'network': False, 'write': 'none', 'commands': 'none'},
                           skills=[], max_tokens=8192)
                 if redact_with_findings(body)[1]:
@@ -304,36 +337,124 @@ class PluginManager:
                 if errors:
                     raise ImportError('\n'.join(errors))
                 additions[c.name] = value
+        # Recursos de texto compartidos por paquete, conservando su estructura y licencia.
+        # No se copian scripts, binarios ni archivos ejecutables.
+        for key, root in choices_packages.items():
+            for p in _inventory(root, MAX_SOURCE_BYTES):
+                rel = p.relative_to(root)
+                if (p.suffix not in TEXT or p.stat().st_mode & 0o111 or
+                        any(x in ('scripts', 'hooks', 'commands', 'src') for x in rel.parts)):
+                    continue
+                if p.stat().st_size > MAX_RESOURCE_FILE:
+                    raise ImportError(f'Recurso de texto demasiado grande: {rel}')
+                data = p.read_bytes()
+                if b'\0' in data:
+                    raise ImportError('Recurso binario disfrazado de texto.')
+                decoded = data.decode('utf-8')
+                if redact_with_findings(decoded)[1]:
+                    raise ImportError(f'Posible secreto en recurso: {rel}')
+                copies[paths.config_dir() / f'plugins/{ident}/resources/{key}' / rel] = data
         for dest in copies:
-            if dest.exists() or dest.is_symlink() or dest.parent.is_symlink():
+            _inside(paths.config_dir(), str(dest.relative_to(paths.config_dir())))
+            if dest.exists() and str(dest.relative_to(paths.config_dir())) not in previous['files']:
                 raise ImportError(f'Conflicto: {dest.name}; no se sobrescribe.')
-        ident = uuid.uuid4().hex
+        return copies, additions, [c.name for c in choices if c.id in wanted and c.kind == 'skill'], packages
+
+    def _record(self, ident: str) -> tuple[Path, dict]:
+        if not re.fullmatch('[a-f0-9]{32}', ident):
+            raise ImportError('Registro de plugin inválido.')
+        path = _inside(paths.plugins_dir(), f'{ident}/record.json')
+        return path, _json(path)
+
+    def _check_owned(self, data: dict):
+        for rel, digest in data['files'].items():
+            p = _inside(paths.config_dir(), rel)
+            if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != digest:
+                raise ImportError(f'Archivo modificado o ausente: {rel}; se conserva la instalación.')
+        config = json.loads(self.mcp.config_text() or '{"mcpServers":{}}')
+        for name, cfg in data['mcp'].items():
+            if config['mcpServers'].get(name) != cfg:
+                raise ImportError('La configuración MCP cambió; se conserva la instalación.')
+
+    def install(self, source: Source, selected: list[str], provider: str, model: str,
+                shared: bool = True) -> str:
+        with self._lock:
+            ident = uuid.uuid4().hex
+            copies, additions, skills, packages = self._prepare(source, selected, provider, model, ident=ident)
+            self._apply(ident, source, selected, provider, model, shared, copies, additions, skills, packages)
+            return ident
+
+    def update(self, ident: str) -> str:
+        """Descarga de nuevo y sustituye solo la selección propia, tras validar todo."""
+        with self._lock:
+            _, previous = self._record(ident)
+            locator = previous.get('locator', previous['origin'])
+            source = Source.github(locator) if locator.startswith('https://') else Source.folder(Path(locator))
+            try:
+                selected = previous.get('selected')
+                if not selected:
+                    # Migración de instalaciones anteriores: no añadir componentes nuevos.
+                    choices, _ = source.inspect()
+                    selected = [c.id for c in choices if
+                        (c.kind == 'skill' and f'skills/{c.name}/SKILL.md' in previous['files']) or
+                        (c.kind == 'agent' and f'agents/{c.name}/AGENT.md' in previous['files']) or
+                        (c.kind == 'mcp' and c.name in previous['mcp'])]
+                provider, model = previous.get('provider', 'mock'), previous.get('model', 'default')
+                self._check_owned(previous)
+                copies, additions, skills, packages = self._prepare(source, selected, provider, model, previous, ident)
+                self._apply(ident, source, selected, provider, model, previous.get('shared', True),
+                            copies, additions, skills, packages, previous)
+                return source.commit
+            finally:
+                source.close()
+
+    def _apply(self, ident, source, selected, provider, model, shared, copies, additions, skills, packages,
+               previous=None):
+        previous = previous or {'files': {}, 'mcp': {}}
         record = paths.plugins_dir() / ident / 'record.json'
-        written = []
+        original = self.mcp.config_text() or '{"mcpServers":{}}'
+        servers = json.loads(original)
+        for name in previous['mcp']:
+            servers['mcpServers'].pop(name, None)
+        servers['mcpServers'].update(additions)
+        owned = {_inside(paths.config_dir(), rel) for rel in previous['files']}
+        targets = owned | set(copies)
+        backup = {p: p.read_bytes() if p.exists() else None for p in targets}
+        old_record = record.read_text() if record.exists() else None
+        missing_dirs = {parent for p in targets for parent in p.parents
+                        if parent.is_relative_to(paths.config_dir()) and not parent.exists()}
         try:
             for dest, data in copies.items():
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                with dest.open('xb') as f:
-                    f.write(data)
-                dest.chmod(0o600)
-                written.append(dest)
-            if additions:
-                servers['mcpServers'].update(additions)
+                atomic_write_text(dest, data.decode('utf-8'))
+            for dest in owned - set(copies):
+                dest.unlink()
+            if additions or previous['mcp']:
                 errors = self.mcp.save_config(json.dumps(servers, indent=2))
                 if errors:
                     raise ImportError('\n'.join(errors))
-                for name in additions:
+                for name in set(additions) | set(previous['mcp']):
                     self.mcp.deactivate(name)
-            atomic_write_text(record, json.dumps(dict(id=ident, origin=source.origin, commit=source.commit,
+            atomic_write_text(record, json.dumps(dict(id=ident, origin=source.origin,
+                locator=source.locator, commit=source.commit, selected=selected,
+                provider=provider, model=model, shared=shared, skills=skills, packages=packages,
                 files={str(p.relative_to(paths.config_dir())): hashlib.sha256(data).hexdigest()
                        for p, data in copies.items()}, mcp=additions), indent=2))
         except Exception:
-            for p in written:
-                p.unlink()
-            if additions:
-                self.mcp.save_config(json.dumps(original))
+            for p, data in backup.items():
+                if data is None:
+                    p.unlink(missing_ok=True)
+                else:
+                    atomic_write_text(p, data.decode('utf-8'))
+            if additions or previous['mcp']:
+                self.mcp.save_config(original)
+            if old_record is not None:
+                atomic_write_text(record, old_record)
+            for folder in sorted(missing_dirs, key=lambda p: len(p.parts), reverse=True):
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
             raise
-        return ident
 
     def remove(self, ident: str) -> None:
         if not re.fullmatch('[a-f0-9]{32}', ident):
@@ -358,7 +479,7 @@ class PluginManager:
                 shutil.move(p, dest)
             # Quitar solo carpetas vacías creadas por la instalación.
             folder = p.parent
-            while folder not in (paths.skills_dir(), paths.agents_dir()):
+            while folder not in (paths.skills_dir(), paths.agents_dir(), paths.plugins_dir(), paths.config_dir()):
                 try:
                     folder.rmdir()
                 except OSError:

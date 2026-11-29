@@ -136,3 +136,41 @@ T-031 herramientas OpenAI GPT-6.2 · voz, `web_fetch`, historial, exportar equip
 ## Hechas
 T-001, T-005, T-009, T-017, T-018 (`ff218b0…2ced90b`) · T-024–T-027 parcial, T-030
 (`89dafab…2369e54`) · lanzador, MCP, modelo local (`e0b90b9…2aa88ae`).
+
+### T-045 · Hecha — vincular y actualizar plugins desde GitHub (2026-11-29)
+
+**Petición de Daniel:** pegar una URL `.git`, vincular plugins y skills de forma práctica,
+actualizarlos con un clic desde GitHub o carpeta local y compartirlos entre agentes.
+Repo de reproducción: `https://github.com/Bot-tesla369/Plugins-for-IA.git`.
+
+**Diagnóstico reproducido:** el repo contiene unos 57 MiB de diccionarios; el lector anterior
+rechazaba todo al superar 20 MiB. Tampoco interpretaba `.agents/plugins/marketplace.json`
+ni entradas `source: {source: local, path: ...}`. `.git` ya se aceptaba: no era la causa.
+Faltaban actualización y acceso compartido; instalar una skill no la asignaba a los agentes.
+
+**Implementado:** lector de marketplace Codex/ChatGPT y Claude; URL HTTPS `.git`
+o `dueño/repo`; conservación de rama/subcarpeta; botones «Actualizar selección» y «Actualizar todos» en un hilo;
+validación de archivos propios y reversión de escrituras ante error; skills compartidas sin
+reescribir `AGENT.md`; referencias bajo demanda y búsqueda acotada en recursos de texto;
+catálogo con rutas para agentes Terminal del chat 1:1. No cambia su configuración nativa.
+
+**Verificación:** 262 pruebas ejecutadas, OK, una omitida. Las 18 pruebas de plugins cubren
+catálogo Codex, `.git` y abreviatura, actualización local y por botón, actualización conjunta,
+conflictos, reversión de archivos y registro ante fallo, selección conservada, skills
+compartidas, recursos y rechazo de escapes/enlaces. Descarga con `Source.github` desde la URL
+real, ocho skills instaladas, actualización desde GitHub y retirada aisladas: OK. Referencia
+léxica y búsqueda de «revisar» en diccionario: OK. Interfaz inspeccionada a 900×520 en offscreen;
+las pruebas de mosaico de la suite pasaron. No se hicieron llamadas a proveedores de IA.
+
+**Instalación utilizable:** ocho skills compartidas en `~/.config/vectoria/skills`, con origen
+GitHub y commit en el registro `d99b1e08716c4619a259214e6cb6e187`. Se conserva `python-estilo`.
+El lanzador instalado apunta a este checkout; no necesita reinstalarse. Hay una sesión abierta
+con el código anterior: cargar la UI nueva mediante **Hay cambios · Reiniciar** (`Ctrl+Shift+R`)
+queda pendiente. AT-SPI no expone esa ventana en esta sesión; no se forzó su cierre.
+Interacción real de los agentes leyendo estas skills y actualización por clic en KDE: pendientes;
+el flujo por botón sí está probado con Qt offscreen y la descarga real por el core.
+
+**Límites:** se conserva el subconjunto declarativo. Scripts, PDF y comprimidos se omiten;
+las skills deben declarar esos recursos como no consultados. MCP permanece inactivo.
+Fuentes: [empaquetado oficial](https://developers.openai.com/plugins/build/plugins), consultado
+2026-11-29, y árbol descargado del repo en commit `a3a774d3dfc6440265bc9461aa0cc5839d98279c`.

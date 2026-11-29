@@ -57,7 +57,7 @@ class ContextBuilder:
                 "archivo sin .md) y `remember(title, fact)` para guardar hechos duraderos."
                 if idx else "Aún no tienes recuerdos. Usa `remember(title, fact)` para guardar "
                             "hechos duraderos (preferencias, decisiones, datos del proyecto)."))
-        if agent.skills and "use_skill" in agent.tools:
+        if "use_skill" in agent.tools:
             cat = (skills or self.skills).catalog(agent.skills)
             if cat:
                 parts.append("## Skills disponibles\nCarga una con `use_skill(name)` cuando la "
