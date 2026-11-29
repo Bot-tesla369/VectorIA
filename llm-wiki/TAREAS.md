@@ -54,7 +54,7 @@ corregido; falta repetir la prueba real.
 
 ## Claude — directo con Daniel (fuera de turno, no toca T-040/ChatGPT)
 
-### T-041 · Hecha — terminales CLI nativas en kitty desde Consola, sin commit (2026-11-29)
+### T-041 · Hecha — terminales CLI nativas en kitty desde Consola, commit `f27fb21` (2026-11-29)
 Daniel pidió, en directo, abrir varias terminales kitty independientes desde la vista
 **Consola**, una por modelo CLI (Claude Code, Codex, Gemini/Antigravity), con sus
 herramientas nativas y accesibles de forma sencilla. Esto decide **P-019** a favor,
@@ -79,11 +79,10 @@ que Daniel la concrete.
   `close_all`) y `tests/test_ui_smoke.py` siguen en verde con la fila nueva en Consola.
   238 pruebas OK, 1 omitida (igual que antes). Sin kitty real ni cuenta de ningún CLI
   disponibles aquí: abrir una ventana real queda sin probar con Daniel.
-- **Sin commit:** cambios en el árbol de trabajo de `consolidacion-c02`, sin confirmar
-  localmente a la espera de que Daniel lo revise (hay además cambios ajenos sin commit en
-  `main_window.py`/`theme.py`/`office.py` de otra sesión, no tocados aquí).
+- **Commit:** `f27fb21` en `consolidacion-c02` (pedido por Daniel), junto con los cambios ajenos
+  de cristal/paneles en `main_window.py`/`theme.py`/`office.py` de otra sesión, no tocados aquí.
 
-### T-042 · Hecha — sin Ollama, gemini-cli, agentes por proyecto, barra central, sin commit (2026-11-29)
+### T-042 · Hecha — sin Ollama, gemini-cli, agentes por proyecto, barra central, commit `f27fb21` (2026-11-29)
 Daniel pidió en directo, en la misma sesión que T-041:
 
 - **Sin modelos locales (D-029).** Se quita `ollama` de `providers/registry.py` (sin GPU, serán
@@ -113,10 +112,9 @@ Daniel pidió en directo, en la misma sesión que T-041:
 `ui/views/agents.py`, `ui/main_window.py`, `ui/widgets/input_bar.py`, `templates/agents/
 redactor.md`, `README.md`, `tests/test_cli.py`, `tests/test_providers.py`, `tests/test_ui_smoke.py`.
 **Hecho cuando:** 240 pruebas OK, 1 omitida (antes 238); `python3 main.py --quit-after 3000`
-offscreen sin errores. **Sin commit:** queda en el árbol de trabajo de `consolidacion-c02`,
-sin tocar los cambios ajenos de cristal/paneles ni el turno de ChatGPT. Probar con Daniel en
-KDE real (filtrar proveedor al cambiar Tipo, casillas por proyecto, barra centrada) queda sin
-verificar aquí.
+offscreen sin errores. **Commit:** `f27fb21` en `consolidacion-c02`, sin tocar los cambios
+ajenos de cristal/paneles ni el turno de ChatGPT. Probar con Daniel en KDE real (filtrar
+proveedor al cambiar Tipo, casillas por proyecto, barra centrada) queda sin verificar aquí.
 
 ## Claude — después
 | ID | Tarea | Prio |

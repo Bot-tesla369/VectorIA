@@ -31,21 +31,21 @@ Referencias compartidas: [repositorios, arquitectura y precios API](REFERENCIAS.
   T-040 en el orden indicado, fase por fase con pruebas y commit».
 
 ## Cambio directo con Daniel · Claude · 2026-11-29 (no toca el turno de ChatGPT)
-Daniel pidió en vivo terminales kitty nativas por modelo CLI desde Consola; ver **T-041**
-en [TAREAS](TAREAS.md). Sin commit: queda en el árbol de trabajo de `consolidacion-c02`
-junto con cambios ajenos sin confirmar de otra sesión (cristal/paneles responsivos en
-`main_window.py`, `theme.py`, `office.py`) que no se tocaron. 238 pruebas OK, 1 omitida.
-Abrir una ventana de kitty real con un CLI real queda sin probar aquí.
+Daniel pidió en vivo terminales kitty nativas por modelo CLI desde Consola (**T-041**) y luego,
+en la misma sesión, más cambios de UI (**T-042**): quitó Ollama (D-029, sin GPU); añadió
+`gemini-cli` (Antigravity) como proveedor Terminal seleccionable en Agentes con modelo y
+esfuerzo, pero el chat lo rechaza hasta verificar G1; agentes activos por proyecto (casilla en
+Agentes, `.vectoria/agents_scope.json`); la barra de mensajes pasó a la columna central (ya no
+invade las barras laterales); y el separador del placeholder pasó de «·» a «*». **Esto cubre
+buena parte de A1/A4 de T-040** (tipo API/Terminal, proveedor filtrado por tipo, modelo y
+esfuerzo en el formulario): ChatGPT no necesita rehacerlo, solo lo que falta de A1–A4 (ver T-040).
 
-Después, en la misma sesión directa, Daniel pidió más cambios de UI; ver **T-042**. Resumen:
-quitó Ollama (D-029, sin GPU); añadió `gemini-cli` (Antigravity) como proveedor Terminal
-seleccionable en Agentes, con modelo y esfuerzo, pero el chat lo rechaza hasta verificar G1;
-agentes activos por proyecto (casilla en Agentes, `.vectoria/agents_scope.json`); la barra de
-mensajes pasó a la columna central (ya no invade las barras laterales); y el separador del
-placeholder pasó de «·» a «*». **Esto cubre buena parte de A1/A4 de T-040** (tipo API/Terminal,
-proveedor filtrado por tipo, modelo y esfuerzo en el formulario): ChatGPT no necesita rehacerlo,
-solo lo que falta de A1–A4 (ver T-040). 240 pruebas OK, 1 omitida; app offscreen sin errores.
-Sin probar con Daniel en KDE real todavía.
+Commit local `f27fb21` en `consolidacion-c02` (pedido por Daniel), junto con los cambios ajenos
+de otra sesión que ya estaban en el árbol (cristal/paneles responsivos en `main_window.py`,
+`theme.py`, `office.py`) y que no se tocaron más allá de lo que T-041/T-042 necesitaban.
+240 pruebas OK, 1 omitida; app offscreen sin errores. Sin probar con Daniel en KDE real: abrir
+una ventana de kitty real con un CLI real, filtrar proveedor por tipo y las casillas por
+proyecto quedan pendientes de ese piloto.
 
 ## Decisiones nuevas de Daniel
 - **D-029** Sin modelos locales: sin tarjeta gráfica, serán lentos. Se quita Ollama; todo
