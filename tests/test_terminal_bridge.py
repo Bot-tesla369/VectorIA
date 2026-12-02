@@ -1,6 +1,7 @@
 """Puente chat↔terminal real (K2): sin abrir procesos ni sockets reales."""
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -20,10 +21,11 @@ def fake_popen(alive=True):
 
 
 class TerminalBridgeTest(unittest.TestCase):
+    @patch("vectoria.providers.terminal_bridge.is_windows", return_value=False)
     @patch("vectoria.providers.terminal_bridge.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.providers.terminal_bridge.shutil.which", return_value="/usr/bin/kitty")
     @patch("vectoria.providers.terminal_bridge.subprocess.Popen")
-    def test_ensure_open_builds_minimized_remote_controlled_kitty(self, popen, _which, _resolve):
+    def test_ensure_open_builds_minimized_remote_controlled_kitty(self, popen, _which, _resolve, _win):
         popen.return_value = fake_popen()
         bridge = TerminalBridge()
         session = bridge.ensure_open("claude", "claude-cli", "Claude Code", cwd="/tmp",
@@ -36,7 +38,7 @@ class TerminalBridgeTest(unittest.TestCase):
         self.assertIn("--listen-on", argv)
         self.assertTrue(argv[argv.index("--listen-on") + 1].startswith("unix:"))
         self.assertEqual(argv[-5:], ["/usr/bin/claude", "--model", "opus", "--effort", "high"])
-        self.assertEqual(kwargs["cwd"], "/tmp")
+        self.assertEqual(kwargs["cwd"], "/tmp" if os.path.isdir("/tmp") else os.path.expanduser("~"))
         self.assertEqual(session.agent_id, "claude")
         self.assertEqual(session.profile, "claude")
         # Reutiliza la sesión viva en vez de abrir otra kitty.
@@ -50,22 +52,24 @@ class TerminalBridgeTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             bridge.ensure_open("chatgpt", "codex-cli", "Codex")
 
+    @patch("vectoria.providers.terminal_bridge.is_windows", return_value=False)
     @patch("vectoria.providers.terminal_bridge.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.providers.terminal_bridge.shutil.which", return_value="/usr/bin/kitty")
     @patch("vectoria.providers.terminal_bridge.subprocess.Popen")
-    def test_each_project_folder_gets_its_own_terminal(self, popen, _which, _resolve):
+    def test_each_project_folder_gets_its_own_terminal(self, popen, _which, _resolve, _win):
         popen.return_value = fake_popen()
         bridge = TerminalBridge()
-        first = bridge.ensure_open("claude", "claude-cli", "Claude Code", cwd="/tmp")
-        second = bridge.ensure_open("claude", "claude-cli", "Claude Code", cwd="/")
+        first = bridge.ensure_open("claude", "claude-cli", "Claude Code", cwd=str(Path.home()))
+        second = bridge.ensure_open("claude", "claude-cli", "Claude Code", cwd=os.path.abspath(os.sep))
         self.assertIsNot(first, second)
-        self.assertEqual(popen.call_args.kwargs["cwd"], "/")
+        self.assertEqual(popen.call_args.kwargs["cwd"], os.path.abspath(os.sep))
 
+    @patch("vectoria.providers.terminal_bridge.is_windows", return_value=False)
     @patch("vectoria.providers.terminal_bridge._kill_group")
     @patch("vectoria.providers.terminal_bridge.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.providers.terminal_bridge.shutil.which", return_value="/usr/bin/kitty")
     @patch("vectoria.providers.terminal_bridge.subprocess.Popen")
-    def test_new_model_reopens_the_terminal_unless_busy(self, popen, _which, _resolve, kill):
+    def test_new_model_reopens_the_terminal_unless_busy(self, popen, _which, _resolve, kill, _win):
         popen.return_value = fake_popen()
         bridge = TerminalBridge()
         first = bridge.ensure_open("claude", "claude-cli", "Claude Code", model="opus")
@@ -111,11 +115,12 @@ class TerminalBridgeTest(unittest.TestCase):
         cancel.set()
         self.assertEqual(bridge.wait_for_reply(MagicMock(), MagicMock(), cancel), (Reply(), True))
 
+    @patch("vectoria.providers.terminal_bridge.is_windows", return_value=False)
     @patch("vectoria.providers.terminal_bridge._kill_group")
     @patch("vectoria.providers.terminal_bridge.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.providers.terminal_bridge.shutil.which", return_value="/usr/bin/kitty")
     @patch("vectoria.providers.terminal_bridge.subprocess.Popen")
-    def test_close_kills_the_session(self, popen, _which, _resolve, kill_group):
+    def test_close_kills_the_session(self, popen, _which, _resolve, kill_group, _win):
         popen.return_value = fake_popen()
         bridge = TerminalBridge()
         bridge.ensure_open("claude", "claude-cli", "Claude Code")

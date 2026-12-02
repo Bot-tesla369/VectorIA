@@ -10,6 +10,7 @@ import logging
 import threading
 from typing import Protocol
 
+from ..platform_utils import keyring_hint
 from .redact import forget_secret, register_secret
 
 log = logging.getLogger("vectoria.secrets")
@@ -78,7 +79,8 @@ class KeyringSecretStore:
         if not ok:
             raise SecretStoreError(
                 f"No hay un llavero seguro disponible ({msg}). Por seguridad, VectorIA no "
-                "guarda claves en texto plano. Abre KWallet y vuelve a intentarlo.")
+                f"guarda claves en texto plano. Comprueba que {keyring_hint()} esté activo y "
+                "vuelve a intentarlo.")
 
     def get(self, provider_id: str) -> str | None:
         with self._lock:

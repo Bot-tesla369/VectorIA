@@ -5,9 +5,11 @@ import logging
 import os
 import sqlite3
 import stat
+import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from helpers import TempHomeTestCase  # noqa: F401  (añade la raíz a sys.path)
 
@@ -29,7 +31,8 @@ class PathsTest(TempHomeTestCase):
         os.environ.pop("VECTORIA_HOME")
         old = os.environ.pop("XDG_DATA_HOME", None)
         try:
-            self.assertEqual(paths.db_path(), Path.home() / ".local/share/vectoria/vectoria.db")
+            with patch.object(sys, "platform", "linux"):
+                self.assertEqual(paths.db_path(), Path.home() / ".local/share/vectoria/vectoria.db")
         finally:
             os.environ["VECTORIA_HOME"] = str(self.home)
             if old is not None:
@@ -40,7 +43,8 @@ class PathsTest(TempHomeTestCase):
         old = os.environ.get("XDG_CONFIG_HOME")
         os.environ["XDG_CONFIG_HOME"] = "relativo/no/valido"
         try:
-            self.assertEqual(paths.config_dir(), Path.home() / ".config/vectoria")
+            with patch.object(sys, "platform", "linux"):
+                self.assertEqual(paths.config_dir(), Path.home() / ".config/vectoria")
         finally:
             os.environ["VECTORIA_HOME"] = str(self.home)
             if old is None:
@@ -52,8 +56,9 @@ class PathsTest(TempHomeTestCase):
         paths.ensure_dirs()
         for d in (paths.config_dir(), paths.data_dir(), paths.log_dir()):
             self.assertTrue(d.is_dir())
-        mode = stat.S_IMODE(paths.config_dir().stat().st_mode)
-        self.assertEqual(mode, 0o700)
+        if os.name != "nt":
+            mode = stat.S_IMODE(paths.config_dir().stat().st_mode)
+            self.assertEqual(mode, 0o700)
 
 
 class SettingsTest(TempHomeTestCase):
@@ -68,7 +73,8 @@ class SettingsTest(TempHomeTestCase):
         s.set("orchestration.max_parallel_agents", 5)
         s.set("ui.last_view", "tasks")
         s.save()
-        self.assertEqual(stat.S_IMODE(paths.settings_path().stat().st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(paths.settings_path().stat().st_mode), 0o600)
         s2 = Settings()
         self.assertEqual(s2.get("orchestration.max_parallel_agents"), 5)
         self.assertEqual(s2.get("ui.last_view"), "tasks")
@@ -151,7 +157,8 @@ class StoreTest(TempHomeTestCase):
         for t in ("projects", "conversations", "messages", "tasks", "tool_calls", "approvals",
                   "usage", "events", "audit_log", "schema_version"):
             self.assertIn(t, tables)
-        self.assertEqual(stat.S_IMODE(paths.db_path().stat().st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(paths.db_path().stat().st_mode), 0o600)
 
     def test_migrate_is_idempotent(self):
         self.store.close()

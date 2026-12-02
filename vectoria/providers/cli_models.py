@@ -85,7 +85,8 @@ def refresh_gemini() -> bool:
     if not exe:
         return False
     try:
-        out = subprocess.run([exe, "models"], capture_output=True, text=True, timeout=60,
+        out = subprocess.run([exe, "models"], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60,
                              env=cli_env(), stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return False

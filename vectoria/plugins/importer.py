@@ -21,6 +21,7 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 from .. import paths
+from ..platform_utils import base_env, popen_group_kwargs, terminate_process_tree
 from ..agents.definition import render, parse
 from ..agents.base_prompt import wrap_untrusted
 from ..agents.skills import _parse as parse_skill
@@ -156,7 +157,8 @@ class Source:
                                 raise ImportError('Entrada ZIP demasiado grande.')
                             dest.write(chunk)
                     mode = entry.external_attr >> 16
-                    target.chmod(0o700 if mode & 0o111 else 0o600)
+                    if os.name != "nt":
+                        target.chmod(0o700 if mode & 0o111 else 0o600)
             children = list(root.iterdir())
             # GitHub incluye una carpeta envolvente; mantener la raíz real del catálogo.
             if len(children) == 1 and children[0].is_dir():
@@ -171,10 +173,11 @@ class Source:
         remote, branch, sub = github_url(url)
         temp = tempfile.TemporaryDirectory(prefix='vectoria-plugin-')
         base = Path(temp.name)
-        env = {k: os.environ[k] for k in ('PATH', 'LANG') if k in os.environ}
-        env.update(HOME=str(base), GIT_TERMINAL_PROMPT='0', GIT_CONFIG_NOSYSTEM='1',
-                   GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null')
-        cmd = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+        env = base_env()
+        env.update(HOME=str(base), USERPROFILE=str(base), GIT_TERMINAL_PROMPT='0',
+                   GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_CONFIG_SYSTEM=os.devnull)
+        cmd = ['git', '-c', f'core.hooksPath={os.devnull}', '-c', 'core.fsmonitor=false',
                '-c', 'http.followRedirects=false', '-c', 'protocol.file.allow=never',
                'clone', '--depth', '1', '--no-recurse-submodules']
         if branch:
@@ -183,7 +186,7 @@ class Source:
         try:
             with (base / 'clone.log').open('wb') as log:
                 proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
-                                        stdout=log, stderr=log, start_new_session=True)
+                                        stdout=log, stderr=log, **popen_group_kwargs())
                 try:
                     deadline = time.monotonic() + 60
                     while proc.poll() is None:
@@ -198,10 +201,7 @@ class Source:
                                               'Comprueba la URL, la red y que sea público; no se solicita contraseña.')
                 finally:
                     if proc.poll() is None:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                        terminate_process_tree(proc)
                     proc.wait()
             commit = subprocess.run(['git', '-C', str(base / 'repo'), 'rev-parse', 'HEAD'],
                                     env=env, capture_output=True, timeout=5, check=True).stdout.decode().strip()
@@ -247,14 +247,14 @@ class Source:
             for p in plugin_files:
                 if p.name == 'SKILL.md' and not p.stat().st_mode & 0o111:
                     skill = parse_skill(p.parent)
-                    components.append(Component(str(p.relative_to(self.root)), 'skill', skill.name, p.parent,
+                    components.append(Component(p.relative_to(self.root).as_posix(), 'skill', skill.name, p.parent,
                                                 package=root))
                 elif (p.parent.name == 'agents' and p.suffix == '.md'
                       and not p.stat().st_mode & 0o111):
-                    components.append(Component(str(p.relative_to(self.root)), 'agent', p.stem, p))
+                    components.append(Component(p.relative_to(self.root).as_posix(), 'agent', p.stem, p))
                 if p.suffix not in TEXT or p.stat().st_mode & 0o111 or any(
                         part in ('hooks', 'commands', 'scripts') for part in p.relative_to(root).parts):
-                    warnings.append(f'Omitido (no se instala ni ejecuta): {p.relative_to(self.root)}')
+                    warnings.append(f'Omitido (no se instala ni ejecuta): {p.relative_to(self.root).as_posix()}')
             configs = []
             if (root / '.mcp.json').is_file():
                 configs.append(_json(_inside(root, '.mcp.json')))
@@ -279,7 +279,7 @@ class Source:
                 if not isinstance(servers, dict):
                     raise ImportError('mcpServers debe ser un mapa.')
                 for name, value in servers.items():
-                    components.append(Component(f'{root.relative_to(self.root)}/mcp/{name}',
+                    components.append(Component(f'{root.relative_to(self.root).as_posix()}/mcp/{name}',
                                                 'mcp', name, root, value))
         return components, sorted(set(warnings))
 
@@ -287,7 +287,7 @@ class Source:
 def _json(path: Path) -> dict:
     if path.stat().st_size > MAX_FILE:
         raise ImportError('Manifiesto demasiado grande.')
-    value = json.loads(path.read_text())
+    value = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(value, dict):
         raise ImportError('Se esperaba un objeto JSON.')
     return value
@@ -359,7 +359,7 @@ class PluginManager:
                     raise ImportError('ID de agente inválido.')
                 if c.source.stat().st_size > MAX_FILE:
                     raise ImportError('Agente demasiado grande.')
-                text = c.source.read_text()
+                text = c.source.read_text(encoding='utf-8')
                 body = text
                 if text.startswith('---\n'):
                     parts = text.split('---', 2)
@@ -410,8 +410,8 @@ class PluginManager:
                     raise ImportError(f'Posible secreto en recurso: {rel}')
                 copies[paths.config_dir() / f'plugins/{ident}/resources/{key}' / rel] = data
         for dest in copies:
-            _inside(paths.config_dir(), str(dest.relative_to(paths.config_dir())))
-            if dest.exists() and str(dest.relative_to(paths.config_dir())) not in previous['files']:
+            _inside(paths.config_dir(), dest.relative_to(paths.config_dir()).as_posix())
+            if dest.exists() and dest.relative_to(paths.config_dir()).as_posix() not in previous['files']:
                 raise ImportError(f'Conflicto: {dest.name}; no se sobrescribe.')
         return copies, additions, [c.name for c in choices if c.id in wanted and c.kind == 'skill'], packages
 
@@ -446,7 +446,7 @@ class PluginManager:
         _, record = self._record(ident)
         root = Path(folder)
         registered = set(record.get('packages', {}).values())
-        if str(root.relative_to(paths.config_dir())) not in registered:
+        if root.relative_to(paths.config_dir()).as_posix() not in registered:
             raise ImportError('Carpeta no registrada como paquete del plugin.')
         self._check_owned(record)
         entries = [(_inside(paths.config_dir(), rel), digest) for rel, digest in record['files'].items()
@@ -523,7 +523,7 @@ class PluginManager:
         owned = {_inside(paths.config_dir(), rel) for rel in previous['files']}
         targets = owned | set(copies)
         backup = {p: p.read_bytes() if p.exists() else None for p in targets}
-        old_record = record.read_text() if record.exists() else None
+        old_record = record.read_text(encoding='utf-8') if record.exists() else None
         missing_dirs = {parent for p in targets for parent in p.parents
                         if parent.is_relative_to(paths.config_dir()) and not parent.exists()}
         try:
@@ -540,7 +540,7 @@ class PluginManager:
             atomic_write_text(record, json.dumps(dict(id=ident, origin=source.origin,
                 locator=source.locator, commit=source.commit, selected=selected,
                 provider=provider, model=model, shared=shared, skills=skills, packages=packages,
-                files={str(p.relative_to(paths.config_dir())): hashlib.sha256(data).hexdigest()
+                files={p.relative_to(paths.config_dir()).as_posix(): hashlib.sha256(data).hexdigest()
                        for p, data in copies.items()}, mcp=additions), indent=2))
             for removed in owned - set(copies):
                 folder = removed.parent

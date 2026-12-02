@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, Q
                              QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...providers import api_models
+from ...platform_utils import keyring_hint
 from ...providers.base import REGIONS, ModelInfo
 from ...providers.pricing import format_total, unpriced_note
 from ...providers.registry import ConfigError, ProviderConfig, ProviderRegistry
@@ -25,7 +26,7 @@ from ..worker import run_async
 log = logging.getLogger("vectoria.ui.providers")
 
 HELP = (
-    "**Claves:** se guardan solo en el llavero del sistema (KWallet) y aquí se ven enmascaradas. "
+    f"**Claves:** se guardan solo en {keyring_hint()} y aquí se ven enmascaradas. "
     "**Región:** los proveedores **CN** procesan los datos en China; un proyecto *privado* nunca "
     "les envía contexto.")
 
@@ -486,7 +487,7 @@ class ProvidersView(QWidget):
         warnings = []
         if not ok:
             warnings.append(f"⚠ No hay un llavero seguro disponible ({msg}). Las claves no se "
-                            "guardarán hasta que KWallet esté activo.")
+                            f"guardarán hasta que {keyring_hint()} esté activo.")
         warnings += [f"⚠ providers.yaml: {e}" for e in self.registry.errors]
         self.banner.setText("\n".join(warnings))
         self.banner.setVisible(bool(warnings))

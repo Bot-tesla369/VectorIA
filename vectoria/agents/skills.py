@@ -47,7 +47,7 @@ class Skill:
         return text
 
     def support_files(self) -> list[str]:
-        return sorted(str(p.relative_to(self.path)) for p in self.path.rglob("*")
+        return sorted(p.relative_to(self.path).as_posix() for p in self.path.rglob("*")
                       if p.is_file() and p.name != "SKILL.md")
 
 

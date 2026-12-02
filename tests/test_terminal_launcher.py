@@ -1,4 +1,6 @@
 """Lanzador de terminales kitty: sin abrir procesos reales ni red."""
+import os
+import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +21,7 @@ class TerminalLauncherTest(unittest.TestCase):
         ids = {p for p, _, _ in PROFILES}
         self.assertEqual(ids, {"claude", "codex", "antigravity"})
 
+    @patch.object(sys, "platform", "linux")
     @patch("vectoria.ui.terminal_launcher.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.ui.terminal_launcher.shutil.which", return_value="/usr/bin/kitty")
     @patch("vectoria.ui.terminal_launcher.subprocess.Popen")
@@ -30,7 +33,7 @@ class TerminalLauncherTest(unittest.TestCase):
         args, kwargs = popen.call_args
         self.assertEqual(args[0], ["kitty", "--start-as=minimized", "--title",
                                    "VectorIA · Claude Code #1", "--", "/usr/bin/claude"])
-        self.assertEqual(kwargs["cwd"], "/tmp")
+        self.assertEqual(kwargs["cwd"], "/tmp" if os.path.isdir("/tmp") else os.path.expanduser("~"))
         self.assertTrue(kwargs["start_new_session"])
         second = manager.open("claude", "claude", "Claude Code")
         self.assertEqual(second.title, "VectorIA · Claude Code #2")
@@ -45,6 +48,7 @@ class TerminalLauncherTest(unittest.TestCase):
         # Antigravity: sin bandera verificada (G1), aunque se pida modelo/esfuerzo.
         self.assertEqual(native_flags("antigravity", "pro", "high"), [])
 
+    @patch.object(sys, "platform", "linux")
     @patch("vectoria.ui.terminal_launcher.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.ui.terminal_launcher.shutil.which", return_value="/usr/bin/kitty")
     @patch("vectoria.ui.terminal_launcher.subprocess.Popen")
@@ -57,6 +61,7 @@ class TerminalLauncherTest(unittest.TestCase):
                                    "VectorIA · Claude Code #1", "--", "/usr/bin/claude",
                                    "--model", "opus", "--effort", "high"])
 
+    @patch.object(sys, "platform", "linux")
     @patch("vectoria.ui.terminal_launcher.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.ui.terminal_launcher.shutil.which", return_value="/usr/bin/kitty")
     @patch("vectoria.ui.terminal_launcher.subprocess.Popen")
@@ -74,6 +79,7 @@ class TerminalLauncherTest(unittest.TestCase):
             manager.open("codex", "codex", "Codex")
         self.assertEqual(manager.handles, [])
 
+    @patch.object(sys, "platform", "linux")
     @patch("vectoria.ui.terminal_launcher.resolve_command", return_value="/usr/bin/codex")
     @patch("vectoria.ui.terminal_launcher.shutil.which", return_value=None)
     def test_open_rejects_missing_kitty(self, _which, _resolve):
@@ -81,6 +87,7 @@ class TerminalLauncherTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             manager.open("codex", "codex", "Codex")
 
+    @patch.object(sys, "platform", "linux")
     @patch("vectoria.ui.terminal_launcher.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.ui.terminal_launcher.shutil.which", return_value="/usr/bin/kitty")
     @patch("vectoria.ui.terminal_launcher.subprocess.Popen")
@@ -91,6 +98,7 @@ class TerminalLauncherTest(unittest.TestCase):
         self.assertEqual(manager.running("claude"), [])
         self.assertEqual(manager.handles, [])
 
+    @patch.object(sys, "platform", "linux")
     @patch("vectoria.ui.terminal_launcher.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.ui.terminal_launcher.shutil.which", return_value="/usr/bin/kitty")
     @patch("vectoria.ui.terminal_launcher.subprocess.Popen")

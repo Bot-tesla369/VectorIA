@@ -33,6 +33,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..platform_utils import find_executable, is_macos, is_windows, popen_group_kwargs
 from ..tools.sandbox import _kill_group
 from .cli import PROFILE_BY_PID, native_flags, resolve_command
 from .terminal_replies import Reply, ReplyReader
@@ -45,17 +46,39 @@ MAX_WAIT = 1800.0        # tareas largas o permisos pendientes en la terminal
 SUBMIT_DELAY = 0.3       # separa el Enter del texto pegado para que no se tome como salto
 
 
+def _find_kitty() -> str | None:
+    if is_windows():
+        return None
+    if shutil.which("kitty"):
+        return "kitty"
+    if is_macos():
+        return find_executable(
+            "kitty",
+            (
+                "/Applications/kitty.app/Contents/MacOS/kitty",
+                "/opt/homebrew/bin/kitty",
+                "/usr/local/bin/kitty",
+            ),
+        )
+    return None
+
+
 def _runtime_dir() -> Path:
     base = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "vectoria" / "bridge"
+    # macOS limita las rutas de sockets AF_UNIX a 104 bytes.
+    if len(str(base / "v-12345678.sock")) > 95:
+        uid = os.getuid() if hasattr(os, "getuid") else "user"
+        base = Path(tempfile.gettempdir()) / f"v-{uid}"
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     return base
 
 
 def _kitty_remote(socket_path: str, *args: str, data: str | None = None,
-                  timeout: float = 5.0) -> str | None:
+                  timeout: float = 5.0, kitty_exe: str = "kitty") -> str | None:
     try:
-        out = subprocess.run(["kitty", "@", "--to", f"unix:{socket_path}", *args], input=data,
-                             capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run([kitty_exe, "@", "--to", f"unix:{socket_path}", *args], input=data,
+                             capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout if out.returncode == 0 else None
@@ -73,6 +96,7 @@ class BridgeSession:
     context: dict[str, str] = field(default_factory=dict)   # ya enviado a esta conversación
     log: str = ""                           # registro de la conversación actual del CLI
     lock: threading.Lock = field(default_factory=threading.Lock)
+    kitty_exe: str = "kitty"
 
     def is_running(self) -> bool:
         return self.process.poll() is None
@@ -94,13 +118,18 @@ class TerminalBridge:
 
     @staticmethod
     def available() -> bool:
-        return shutil.which("kitty") is not None
+        return _find_kitty() is not None
 
     def is_open(self, agent_id: str) -> bool:
         return any(s.is_running() for (aid, _), s in list(self.sessions.items()) if aid == agent_id)
 
     def ensure_open(self, agent_id: str, provider_id: str, label: str, cwd: str | None = None,
                     model: str = "", effort: str = "") -> BridgeSession:
+        if is_windows():
+            raise RuntimeError(
+                "El puente interactivo de terminal (kitty) solo está disponible en Linux y macOS. "
+                "En Windows 11 usa agentes API, Consola (Windows Terminal) o el Orquestador."
+            )
         directory = cwd if cwd and os.path.isdir(cwd) else os.path.expanduser("~")
         with self._lock:
             session = self.sessions.get((agent_id, directory))
@@ -113,23 +142,30 @@ class TerminalBridge:
             exe = resolve_command(profile)
             if not exe:
                 raise RuntimeError(f"No se encontró el ejecutable de {label} en el PATH.")
-            if not self.available():
+            kitty_exe = _find_kitty()
+            if not kitty_exe:
                 raise RuntimeError("kitty no está instalado.")
-            sock = _runtime_dir() / f"{agent_id}-{uuid.uuid4().hex[:8]}.sock"
+            sock = _runtime_dir() / f"v-{uuid.uuid4().hex[:8]}.sock"
             # Minimizada por defecto: no debe robarle espacio de pantalla a Daniel.
-            args = ["kitty", "--start-as=minimized", "-o", "allow_remote_control=yes",
+            args = [kitty_exe, "--start-as=minimized", "-o", "allow_remote_control=yes",
                     "--listen-on", f"unix:{sock}", "--title", f"VectorIA · {label} (chat)",
                     "--", exe, *native_flags(profile, model, effort)]
-            process = subprocess.Popen(args, cwd=directory, start_new_session=True)
-            session = BridgeSession(agent_id, profile, str(sock), process, directory, (model, effort))
+            process = subprocess.Popen(args, cwd=directory, **popen_group_kwargs())
+            session = BridgeSession(agent_id, profile, str(sock), process, directory,
+                                    (model, effort), kitty_exe=kitty_exe)
             self.sessions[(agent_id, directory)] = session
             return session
+
+    def _remote_kw(self, session: BridgeSession) -> dict[str, str]:
+        exe = getattr(session, "kitty_exe", "kitty")
+        return {"kitty_exe": exe} if isinstance(exe, str) and exe and exe != "kitty" else {}
 
     def _wait_ready(self, session: BridgeSession, cancel: threading.Event) -> None:
         deadline = time.monotonic() + self.ready_timeout
         screen, since = "", time.monotonic()
+        rkw = self._remote_kw(session)
         while time.monotonic() < deadline and not cancel.is_set():
-            current = _kitty_remote(session.socket_path, "get-text") or ""
+            current = _kitty_remote(session.socket_path, "get-text", **rkw) or ""
             if current != screen:
                 screen, since = current, time.monotonic()
             elif screen.strip() and time.monotonic() - since >= self.ready_idle:
@@ -140,11 +176,12 @@ class TerminalBridge:
     def send(self, session: BridgeSession, text: str) -> None:
         # Pegado entre corchetes a mano: «--bracketed-paste» de kitty añade además un pegado
         # vacío. ``--stdin`` envía el mensaje literal, sin interpretar «\\n» y similares.
+        rkw = self._remote_kw(session)
         paste = _kitty_remote(session.socket_path, "send-text", "--stdin",
-                              data=f"\x1b[200~{text.replace(chr(27), '')}\x1b[201~")
+                              data=f"\x1b[200~{text.replace(chr(27), '')}\x1b[201~", **rkw)
         if paste is not None:
             time.sleep(SUBMIT_DELAY)
-        if paste is None or _kitty_remote(session.socket_path, "send-text", "\\r") is None:
+        if paste is None or _kitty_remote(session.socket_path, "send-text", "\\r", **rkw) is None:
             raise RuntimeError("No se pudo escribir en la terminal kitty.")
 
     def ask(self, session: BridgeSession, text: str, cancel: threading.Event,

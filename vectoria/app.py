@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import logging
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -58,10 +60,17 @@ def main(argv: list[str] | None = None) -> int:
                   logging.DEBUG if args.debug else logging.WARNING)
     log.info("Iniciando %s %s", APP_NAME, __version__)
 
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VectorIA.Desktop")
+        except Exception:
+            pass
+
     QApplication.setApplicationName(APP_ID)
     QApplication.setApplicationDisplayName(APP_NAME)
     QApplication.setApplicationVersion(__version__)
-    QApplication.setDesktopFileName(APP_ID)
+    if sys.platform.startswith("linux"):
+        QApplication.setDesktopFileName(APP_ID)
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv[:1])
 
@@ -148,5 +157,12 @@ def main(argv: list[str] | None = None) -> int:
     if win.restart_requested:
         main_py = str(Path(__file__).resolve().parents[1] / "main.py")
         log.info("Reiniciando para cargar los cambios")
-        os.execv(sys.executable, [sys.executable, main_py, *(["--debug"] if args.debug else [])])
+        restart_argv = [sys.executable, main_py, *(["--debug"] if args.debug else [])]
+        if sys.platform == "win32":
+            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+                subprocess, "DETACHED_PROCESS", 0
+            )
+            subprocess.Popen(restart_argv, creationflags=flags)
+            return code
+        os.execv(sys.executable, restart_argv)
     return code

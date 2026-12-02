@@ -247,7 +247,7 @@ class ChatView(QWidget):
             "paralelo y un revisor valida; `@id` habla con un agente concreto.\n\n"
             "- `/demo` muestra un equipo simulado trabajando, sin gastar tokens.\n"
             "- `/plan` resume el plan actual; las aprobaciones salen en el panel derecho.\n"
-            "- Configura tus claves en **APIs** (se guardan en KWallet).\n"
+            "- Configura tus claves en **APIs** (se guardan en el llavero del sistema).\n"
             "- `/detener` o `Ctrl+.` cancela la respuesta en curso; `/coste` muestra el gasto.\n"
             "- `Ctrl+K` abre la paleta de comandos; `Ctrl+1/2/3` cambia de vista.")
 

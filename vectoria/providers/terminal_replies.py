@@ -30,14 +30,14 @@ class Reply:
 def log_pattern(profile: str) -> str:
     if profile == "claude":
         home = os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"
-        tail = "projects/*/*.jsonl"
+        parts = ("projects", "*", "*.jsonl")
     elif profile == "codex":
         home = os.environ.get("CODEX_HOME") or "~/.codex"
-        tail = "sessions/*/*/*/rollout-*.jsonl"
+        parts = ("sessions", "*", "*", "*", "rollout-*.jsonl")
     else:
         home = "~/.gemini/antigravity-cli"
-        tail = "brain/*/.system_generated/logs/transcript_full.jsonl"
-    return os.path.join(glob.escape(os.path.expanduser(home)), tail)
+        parts = ("brain", "*", ".system_generated", "logs", "transcript_full.jsonl")
+    return os.path.join(glob.escape(os.path.expanduser(home)), *parts)
 
 
 def _plain(text: str) -> str:

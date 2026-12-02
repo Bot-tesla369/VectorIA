@@ -349,6 +349,7 @@ class MainWindowSmokeTest(TempHomeTestCase):
             return ""
 
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.home / "claude")}), \
+             patch("vectoria.providers.terminal_bridge.is_windows", return_value=False), \
              patch("vectoria.providers.terminal_bridge.shutil.which", return_value="/usr/bin/kitty"), \
              patch("vectoria.providers.terminal_bridge.resolve_command", return_value="/usr/bin/claude"), \
              patch("vectoria.providers.terminal_bridge.subprocess.Popen", return_value=fake_proc), \

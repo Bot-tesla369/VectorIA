@@ -13,3 +13,8 @@ venv/
 .env.*
 *.pem
 *.key
+dist/
+build/
+*.egg-info/
+*.deb
+*.pkg.tar.zst

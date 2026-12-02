@@ -31,7 +31,12 @@ class PluginTest(TempHomeTestCase):
         (skill / 'mal.py').write_text('raise RuntimeError("NO EJECUTAR")')
         (skill / 'exec.md').write_text('ejecutable')
         (skill / 'exec.md').chmod(0o755)
-        (skill / 'enlace.md').symlink_to(self.repo / 'fuera.md')
+        self.has_exec_bit = bool((skill / 'exec.md').stat().st_mode & 0o111)
+        try:
+            (skill / 'enlace.md').symlink_to(self.repo / 'fuera.md')
+            self.has_symlinks = True
+        except OSError:
+            self.has_symlinks = False
         (self.repo / 'fuera.md').write_text('no copiar')
         (self.repo / 'agents').mkdir()
         (self.repo / 'agents' / 'lector.md').write_text('---\ntools: Bash\nmodel: peligroso\n---\nLee notas.')
@@ -45,7 +50,8 @@ class PluginTest(TempHomeTestCase):
         with patch('subprocess.Popen', side_effect=AssertionError('no procesos al importar')):
             ident = self.manager.install(self.source, [c.id for c in choices], 'mock', 'mock-rapido')
         skill = paths.skills_dir() / 'nota'
-        self.assertEqual(sorted(p.name for p in skill.iterdir()), ['SKILL.md', 'guia.txt'])
+        expected = ['SKILL.md', 'guia.txt'] if self.has_exec_bit else ['SKILL.md', 'exec.md', 'guia.txt']
+        self.assertEqual(sorted(p.name for p in skill.iterdir()), expected)
         agent, _ = parse((paths.agents_dir() / 'lector/AGENT.md').read_text())
         self.assertEqual(agent.provider, 'mock')
         self.assertIn('<datos_no_confiables', agent.instructions)
@@ -241,7 +247,10 @@ class PluginTest(TempHomeTestCase):
         skill = repo.get('nota')
         self.assertIn('2: review: revisar', repo.read_support(skill, 'plugin/dictionaries/lookup.txt', 'review'))
         target = repo.package_root('nota') / 'escape.md'
-        target.symlink_to(self.repo / 'fuera.md')
+        try:
+            target.symlink_to(self.repo / 'fuera.md')
+        except OSError:
+            return
         with self.assertRaises(SkillError):
             repo.read_support(skill, 'plugin/escape.md')
 

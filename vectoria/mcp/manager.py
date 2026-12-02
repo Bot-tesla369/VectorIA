@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import paths
+from ..platform_utils import base_env
 from ..agents.base_prompt import wrap_untrusted
 from ..providers.base import ToolSpec
 from ..security.redact import redact_with_findings
@@ -230,7 +231,7 @@ class McpManager:
             if client is not None and client.alive:
                 return client
             argv = [cfg.command, *(self._expand(a, project_path) for a in cfg.args)]
-            env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
+            env = base_env()
             env.update({k: self._expand(v, project_path) for k, v in cfg.env.items()})
             client = McpClient(argv, env, str(project_path) if project_path else None)
             client.start(self.start_timeout, cancel)

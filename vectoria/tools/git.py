@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import paths
+from ..platform_utils import base_env
 
 GIT_TIMEOUT = 60
 MAX_DIFF_CHARS = 60_000
@@ -21,16 +22,16 @@ class GitError(RuntimeError):
 
 
 def _env() -> dict[str, str]:
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "USER") if k in os.environ}
+    env = base_env()
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"})
     return env
 
 
 def git(cwd: str | Path, *args: str, check: bool = True, input_: str | None = None) -> str:
-    cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args]
+    cmd = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false", *args]
     try:
         r = subprocess.run(cmd, cwd=str(cwd), env=_env(), capture_output=True, text=True,
-                           timeout=GIT_TIMEOUT, input=input_)
+                           encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT, input=input_)
     except FileNotFoundError:
         raise GitError("git no está instalado.") from None
     except subprocess.TimeoutExpired:
@@ -140,10 +141,11 @@ class Worktrees:
             return MergeResult(False, "Tu rama principal tiene cambios sin confirmar; haz commit "
                                       "o guárdalos antes de integrar.", [])
         r = subprocess.run(
-            ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=VectorIA",
+            ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "user.name=VectorIA",
              "-c", "user.email=vectoria@localhost", "merge", "--no-ff", "--no-edit", "-m",
              f"VectorIA: integra tarea #{task_id} — {title}", branch],
-            cwd=self.project, env=_env(), capture_output=True, text=True, timeout=GIT_TIMEOUT)
+            cwd=self.project, env=_env(), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT)
         if r.returncode == 0:
             return MergeResult(True, "Integrada en " + self.base() + ".", [])
         conflicts = [ln for ln in git(self.project, "diff", "--name-only", "--diff-filter=U",

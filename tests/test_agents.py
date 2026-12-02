@@ -172,9 +172,13 @@ class SkillsTest(TempHomeTestCase):
         bad = self.home / "mala"
         bad.mkdir()
         (bad / "SKILL.md").write_text("---\nname: mala\ndescription: x\n---\n", encoding="utf-8")
-        os.symlink("/etc/passwd", bad / "enlace")
-        with self.assertRaises(SkillError):
-            repo.import_folder(bad)
+        try:
+            os.symlink("/etc/passwd", bad / "enlace")
+        except OSError:
+            pass
+        else:
+            with self.assertRaises(SkillError):
+                repo.import_folder(bad)
         (repo.root / "rota").mkdir()
         (repo.root / "rota/SKILL.md").write_text("sin frontmatter", encoding="utf-8")
         repo.list()

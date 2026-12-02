@@ -1,6 +1,7 @@
 """Tema AMOLED rojo de VectorIA (mismos tokens que Tidepool)."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PyQt6.QtGui import QColor, QPalette
@@ -24,8 +25,30 @@ ACCENT_GLOW = "#40ff1744"
 SELECTED_BG = "#1a0006"
 AMBER = "#ffab00"
 
-FONT_UI = "Noto Sans"
-FONT_MONO = "Noto Sans Mono"
+def _platform_fonts() -> tuple[str, str, str, str]:
+    if sys.platform == "win32":
+        return (
+            "Segoe UI",
+            "Cascadia Mono",
+            '"Segoe UI", "Segoe UI Variable", sans-serif',
+            '"Cascadia Mono", "Consolas", monospace',
+        )
+    if sys.platform == "darwin":
+        return (
+            "SF Pro Text",
+            "Menlo",
+            '".AppleSystemUIFont", "SF Pro Text", "Helvetica Neue", sans-serif',
+            '"SF Mono", "Menlo", "Monaco", monospace',
+        )
+    return (
+        "Noto Sans",
+        "Noto Sans Mono",
+        '"Noto Sans", "Inter", "Cantarell", "DejaVu Sans", sans-serif',
+        '"Noto Sans Mono", "DejaVu Sans Mono", monospace',
+    )
+
+
+FONT_UI, FONT_MONO, FONT_UI_STACK, FONT_MONO_STACK = _platform_fonts()
 
 AGENT_PALETTE = ["#ff1744", "#d50000", "#ff5252", "#ff6d00", "#c51162",
                  "#f50057", "#ff8a80", "#b71c1c", "#ffab00", "#9e9e9e"]
@@ -53,14 +76,17 @@ def palette() -> QPalette:
     p = QPalette()
     c = QColor
     R = QPalette.ColorRole
-    for role, col in (
+    roles = [
         (R.Window, BG), (R.WindowText, TEXT), (R.Base, SURFACE), (R.AlternateBase, SURFACE2),
         (R.ToolTipBase, SURFACE2), (R.ToolTipText, TEXT), (R.Text, TEXT), (R.Button, SURFACE2),
         (R.ButtonText, TEXT), (R.BrightText, ACCENT), (R.Highlight, ACCENT),
         (R.HighlightedText, "#ffffff"), (R.Link, ACCENT), (R.LinkVisited, ACCENT_DARK),
         (R.PlaceholderText, DIM), (R.Mid, BORDER2), (R.Dark, SURFACE), (R.Light, SURFACE3),
-        (R.Shadow, BG), (R.Accent, ACCENT),
-    ):
+        (R.Shadow, BG),
+    ]
+    if hasattr(R, "Accent"):
+        roles.append((R.Accent, ACCENT))
+    for role, col in roles:
         p.setColor(role, c(col))
     for role in (R.Text, R.WindowText, R.ButtonText):
         p.setColor(QPalette.ColorGroup.Disabled, role, c(DIM))
@@ -69,7 +95,7 @@ def palette() -> QPalette:
 
 QSS = f"""
 * {{
-    font-family: "{FONT_UI}", sans-serif;
+    font-family: {FONT_UI_STACK};
     font-size: 10pt;
     color: {TEXT};
     outline: none;
@@ -100,7 +126,7 @@ QPushButton#Tab {{
 }}
 QPushButton#Tab:hover {{ color: {TEXT}; }}
 QPushButton#Tab:checked {{ color: {ACCENT}; border-bottom: 2px solid {ACCENT}; }}
-QLabel#Cost {{ color: {MUTED}; font-family: "{FONT_MONO}", monospace; padding: 0 8px; }}
+QLabel#Cost {{ color: {MUTED}; font-family: {FONT_MONO_STACK}; padding: 0 8px; }}
 
 /* ---------- Texto ---------- */
 QLabel#H1 {{ font-size: 18pt; font-weight: 800; }}
@@ -149,7 +175,7 @@ QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
 QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus,
 QComboBox:focus {{ border: 1px solid {ACCENT}; }}
 QPlainTextEdit#Composer {{ border-radius: 12px; padding: 8px 12px; font-size: 10.5pt; background: {SURFACE}; }}
-QPlainTextEdit#Code, QTextBrowser#Code {{ font-family: "{FONT_MONO}", monospace; font-size: 9.5pt; background: {SURFACE}; }}
+QPlainTextEdit#Code, QTextBrowser#Code {{ font-family: {FONT_MONO_STACK}; font-size: 9.5pt; background: {SURFACE}; }}
 QTextBrowser {{ background: transparent; border: none; selection-background-color: {ACCENT}; }}
 QLineEdit#Search {{ border-radius: 14px; padding: 8px 14px; font-size: 11pt; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}

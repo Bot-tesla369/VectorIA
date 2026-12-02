@@ -23,6 +23,14 @@ from pathlib import Path
 from typing import Callable
 
 from ..config import Settings
+from ..platform_utils import (
+    base_env,
+    find_executable,
+    is_linux,
+    popen_group_kwargs,
+    selinux_enforcing,
+    terminate_process_tree,
+)
 
 log = logging.getLogger("vectoria.sandbox")
 
@@ -82,15 +90,23 @@ class BoundedOutput:
 
 def _host_env() -> dict[str, str]:
     """Entorno mínimo para el proceso podman. El contenedor no recibe ninguna variable."""
-    keep = ("PATH", "HOME", "USER", "LANG", "XDG_RUNTIME_DIR", "XDG_DATA_HOME",
-            "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS")
-    return {k: os.environ[k] for k in keep if k in os.environ}
+    return base_env("CONTAINER_HOST", "CONTAINER_SSHKEY")
 
 
 class Sandbox:
     def __init__(self, settings: Settings, podman: str | None = None):
         self.settings = settings
-        self.podman = podman or shutil.which("podman") or ""
+        if podman is not None:
+            self.podman = podman
+        else:
+            self.podman = find_executable(
+                "podman",
+                (
+                    r"%PROGRAMFILES%\RedHat\Podman\podman.exe",
+                    "/opt/homebrew/bin/podman",
+                    "/usr/local/bin/podman",
+                ),
+            ) or ""
 
     @property
     def image(self) -> str:
@@ -101,10 +117,19 @@ class Sandbox:
             return False, "Podman no está instalado: la ejecución de comandos está desactivada."
         try:
             r = subprocess.run([self.podman, "image", "exists", self.image], env=_host_env(),
-                               capture_output=True, timeout=20)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=20)
         except (OSError, subprocess.TimeoutExpired) as e:
             return False, f"Podman no responde ({type(e).__name__})."
         if r.returncode != 0:
+            err = (r.stderr or r.stdout or "").lower()
+            if not is_linux() and any(
+                w in err for w in ("machine", "socket", "connect", "pipe", "dial", "daemon")
+            ):
+                return False, (
+                    "La máquina de Podman no está iniciada. Ejecuta «podman machine start» "
+                    "y vuelve a comprobar."
+                )
             return False, (f"Falta la imagen {self.image}. Constrúyela en Ajustes "
                            "(necesita red una sola vez).")
         return True, f"Sandbox listo ({self.image})."
@@ -113,17 +138,27 @@ class Sandbox:
                      name: str | None = None, timeout: float | None = None) -> list[str]:
         s = self.settings
         limit_s = int(timeout or float(s.get("sandbox.timeout_s", 120))) + KILL_MARGIN_S
-        return [
+        vol_suffix = ":Z" if (is_linux() and selinux_enforcing()) else ""
+        cmd = [
             self.podman, "run", "--rm",
             "--name", name or self.container_name(), f"--timeout={limit_s}",
-            "--network=pasta" if network else "--network=none",
-            "--userns=keep-id", "--cap-drop=ALL", "--security-opt", "no-new-privileges",
+        ]
+        if not network:
+            cmd.append("--network=none")
+        elif is_linux():
+            net_mode = "slirp4netns" if (not shutil.which("pasta") and shutil.which("slirp4netns")) else "pasta"
+            cmd.append(f"--network={net_mode}")
+        if is_linux():
+            cmd.append("--userns=keep-id")
+        cmd.extend([
+            "--cap-drop=ALL", "--security-opt", "no-new-privileges",
             "--pids-limit", str(int(s.get("sandbox.pids_limit", 256))),
             "--memory", str(s.get("sandbox.memory", "2g")),
             "--cpus", str(s.get("sandbox.cpus", 2)),
-            "-v", f"{Path(workdir).resolve()}:/work:Z", "-w", "/work",
+            "-v", f"{Path(workdir).resolve()}:/work{vol_suffix}", "-w", "/work",
             self.image, "sh", "-c", command,
-        ]
+        ])
+        return cmd
 
     @staticmethod
     def container_name() -> str:
@@ -171,28 +206,11 @@ class Sandbox:
 
 def _kill_group(proc: "subprocess.Popen[bytes]") -> None:
     """Termina el cliente y los procesos que haya dejado en su grupo."""
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+    terminate_process_tree(proc)
 
 
-def _capture(argv: list[str], limit: int, timeout: float,
-             cancel: threading.Event | None = None,
-             on_stop: Callable[[], bool] | None = None,
-             env: dict[str, str] | None = None, cwd: str | None = None) -> CommandResult:
-    """Ejecuta ``argv`` leyendo su salida de forma incremental y acotada.
-
-    ``on_stop`` se llama si hay que interrumpirlo (tiempo, cancelación o error).
-    """
-    out = BoundedOutput(limit)
-    try:
-        proc = subprocess.Popen(argv, env=_host_env() if env is None else env, cwd=cwd,
-                                stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                start_new_session=True)
-    except OSError as e:
-        raise RuntimeError(f"No se pudo ejecutar el proceso: {e.strerror or e}") from e
+def _capture_posix(proc: "subprocess.Popen[bytes]", out: BoundedOutput,
+                   timeout: float, cancel: threading.Event | None) -> tuple[bool, bool, bool, bool]:
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
     deadline = time.monotonic() + timeout
@@ -230,6 +248,83 @@ def _capture(argv: list[str], limit: int, timeout: float,
                 break                          # terminó y no queda nada pendiente
         finished = True
     finally:
+        sel.close()
+    return eof, timed_out, cancelled, finished
+
+
+def _capture_threaded(proc: "subprocess.Popen[bytes]", out: BoundedOutput,
+                      timeout: float, cancel: threading.Event | None) -> tuple[bool, bool, bool, bool]:
+    """Lector por hilo demonio para Windows (donde ``selectors`` no soporta pipes)."""
+    assert proc.stdout is not None
+    stream = proc.stdout
+    out_lock = threading.Lock()
+    eof_event = threading.Event()
+
+    def reader() -> None:
+        try:
+            while True:
+                chunk = stream.read(CHUNK)
+                if not chunk:
+                    break
+                with out_lock:
+                    out.add(chunk)
+        except OSError:
+            pass
+        finally:
+            eof_event.set()
+
+    thread = threading.Thread(target=reader, daemon=True, name="vectoria-capture")
+    thread.start()
+    deadline = time.monotonic() + timeout
+    exited_at: float | None = None
+    timed_out = cancelled = finished = False
+    while True:
+        running = proc.poll() is None
+        if eof_event.is_set() and not running:
+            break
+        now = time.monotonic()
+        if cancel is not None and cancel.is_set() and running:
+            cancelled = True
+            break
+        if running:
+            if now >= deadline:
+                timed_out = True
+                break
+        else:
+            exited_at = exited_at or now
+            if now - exited_at > EXIT_GRACE_S:
+                break
+        eof_event.wait(0.05)
+    finished = True
+    if not timed_out and not cancelled:
+        thread.join(timeout=0.5)
+    return eof_event.is_set(), timed_out, cancelled, finished
+
+
+def _capture(argv: list[str], limit: int, timeout: float,
+             cancel: threading.Event | None = None,
+             on_stop: Callable[[], bool] | None = None,
+             env: dict[str, str] | None = None, cwd: str | None = None) -> CommandResult:
+    """Ejecuta ``argv`` leyendo su salida de forma incremental y acotada.
+
+    ``on_stop`` se llama si hay que interrumpirlo (tiempo, cancelación o error).
+    """
+    out = BoundedOutput(limit)
+    try:
+        proc = subprocess.Popen(argv, env=_host_env() if env is None else env, cwd=cwd,
+                                stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                **popen_group_kwargs())
+    except OSError as e:
+        raise RuntimeError(f"No se pudo ejecutar el proceso: {e.strerror or e}") from e
+    assert proc.stdout is not None
+    eof = timed_out = cancelled = finished = False
+    try:
+        if os.name == "nt":
+            eof, timed_out, cancelled, finished = _capture_threaded(proc, out, timeout, cancel)
+        else:
+            eof, timed_out, cancelled, finished = _capture_posix(proc, out, timeout, cancel)
+    finally:
         interrupted = timed_out or cancelled or not finished
         stopped = True
         if interrupted and on_stop is not None:
@@ -242,7 +337,6 @@ def _capture(argv: list[str], limit: int, timeout: float,
             log.error("El proceso %s no terminó", proc.pid)
         if interrupted and on_stop is not None:
             stopped = on_stop() and stopped    # por si se creó mientras lo deteníamos
-        sel.close()
         proc.stdout.close()
     text = out.text()
     if not stopped:

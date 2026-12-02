@@ -1,10 +1,6 @@
 # VectorIA
 
-Plataforma **local** de orquestación multiagente para Linux (KDE Plasma 6). Varios agentes de IA de
-distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen…) trabajan como un
-equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada.
-Sin tarjeta gráfica no se usan modelos locales: cada agente es una API en la nube o una
-sesión CLI oficial (Claude Code, Codex o, más adelante, Gemini/Antigravity).
+Plataforma **local** de orquestación multiagente para **Linux** (Fedora, Debian/Ubuntu, Arch), **Windows 11** y **macOS**. Varios agentes de IA de distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen…) trabajan como un equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada. Sin tarjeta gráfica no se usan modelos locales: cada agente es una API en la nube o una sesión CLI oficial (Claude Code, Codex o, más adelante, Gemini/Antigravity).
 
 > **Estado:** beta · agentes, APIs, MCP, plugins declarativos y clientes CLI.
 > Claude Code y Codex: integración probada con procesos simulados; piloto real pendiente.
@@ -60,37 +56,63 @@ Puedes tenerla abierta: cuando cambia el código aparece **↻ Hay cambios · Re
 
 ## Requisitos
 
-Todo viene del sistema (sin `pip`):
-
-- Python 3.14, PyQt6 6.11 (`python3-pyqt6`)
-- `httpx`, `keyring`, `PyYAML`
-- Opcional: `podman` (sandbox, Fase 4)
+- Python **3.11 o superior**
+- `PyQt6`, `httpx`, `keyring`, `PyYAML`
+- Opcional: `podman` (sandbox, Fase 4; en Windows 11 y macOS requiere `podman machine start`), `kitty` (puente interactivo en chat 1:1 en Linux/macOS), `git` (worktrees y plugins desde GitHub)
 
 ## Instalación
 
-```bash
-./install.sh
-```
-
-Crea el lanzador `vectoria` en `~/.local/bin` y la entrada del menú de aplicaciones. Para quitarlo:
+### Linux (Fedora, Debian/Ubuntu, Arch)
 
 ```bash
-./install.sh --uninstall
+./install.sh          # Usa los paquetes Python del sistema
+./install.sh --venv   # Alternativa: crea .venv e instala desde requirements.txt
 ```
 
-También se puede arrancar directamente con `python3 main.py` (`--debug` para logs detallados).
+Dependencias nativas si prefieres paquetes del sistema:
+
+- **Fedora**: `sudo dnf install python3-pyqt6 python3-httpx python3-keyring python3-pyyaml`
+- **Debian / Ubuntu**: `sudo apt update && sudo apt install -y python3-pyqt6 python3-httpx python3-keyring python3-yaml` (en escritorios sin KDE añade `gnome-keyring`) · también puedes generar un `.deb` con `./packaging/debian/build-deb.sh`
+- **Arch Linux**: `sudo pacman -S --needed python-pyqt6 python-httpx python-keyring python-yaml` (asegúrate de tener `kwallet` o `gnome-keyring`) · hay `PKGBUILD` en `packaging/arch/PKGBUILD`
+
+Crea el lanzador `vectoria` en `~/.local/bin` y la entrada del menú de aplicaciones. Para quitarlo: `./install.sh --uninstall`.
+
+### macOS
+
+```bash
+./install-macos.sh
+```
+
+Crea `.venv`, instala las dependencias, añade `~/.local/bin/vectoria` y genera `~/Applications/VectorIA.app`. Para quitarlo: `./install-macos.sh --uninstall`.
+
+### Windows 11
+
+```powershell
+.\install.ps1
+```
+
+(O haz doble clic en `install.bat`; añade `-DesktopShortcut` si quieres icono en el Escritorio). Crea `.venv`, registra el acceso directo en el Menú Inicio y añade `vectoria` al `PATH` del usuario. Para quitarlo: `.\install.ps1 -Uninstall`.
+
+También se puede arrancar directamente con `python3 main.py` (o `python main.py` en Windows; `--debug` para logs detallados).
 
 ## Dónde se guardan las cosas
 
-| Qué | Ruta |
-|---|---|
-| Ajustes, proveedores, agentes, skills | `~/.config/vectoria/` |
-| Base de datos (SQLite, WAL) | `~/.local/share/vectoria/vectoria.db` |
-| Logs (rotados, con secretos redactados) | `~/.local/state/vectoria/logs/` |
-| Claves de API | Llavero del sistema (KWallet), servicio `vectoria` — **nunca** en archivos |
-| Por proyecto | `<proyecto>/.vectoria/` (`PROJECT.md`, agentes, skills, worktrees) |
+| Qué | Linux | macOS | Windows 11 |
+|---|---|---|---|
+| Ajustes, proveedores, agentes, skills | `~/.config/vectoria/` | `~/Library/Application Support/VectorIA/config/` | `%APPDATA%\VectorIA\` |
+| Base de datos (SQLite, WAL) | `~/.local/share/vectoria/vectoria.db` | `~/Library/Application Support/VectorIA/data/vectoria.db` | `%LOCALAPPDATA%\VectorIA\data\vectoria.db` |
+| Logs (rotados, redactados) | `~/.local/state/vectoria/logs/` | `~/Library/Logs/VectorIA/` | `%LOCALAPPDATA%\VectorIA\state\logs\` |
+| Claves de API | KWallet / Secret Service | Acceso a Llaveros (Keychain) | Administrador de credenciales |
+| Por proyecto | `<proyecto>/.vectoria/` | `<proyecto>/.vectoria/` | `<proyecto>\.vectoria\` |
 
-Las carpetas se crean con permisos `0700` y la base de datos con `0600`.
+En POSIX las carpetas se crean con permisos `0700` y la base de datos con `0600`. Las claves **nunca** se guardan en archivos.
+
+### Capacidades por plataforma
+
+- **Chat 1:1 Terminal (`TerminalBridge`)**: requiere `kitty` con control remoto (disponible en **Linux** y **macOS**). En **Windows 11** usa agentes API, el Orquestador o la pestaña **Consola** (Windows Terminal / PowerShell).
+- **Consola interactiva**: usa `kitty` en Linux/macOS (con fallbacks a `konsole`, `alacritty`, `wezterm`, `gnome-terminal`, `xfce4-terminal`, `foot` en Linux y `Terminal.app` en macOS) y **Windows Terminal** (`wt`) o **PowerShell** en Windows 11.
+- **Sandbox (`run_command`)**: usa Podman rootless (`--userns=keep-id` y `:Z` solo en Linux con SELinux; en Windows 11 y macOS usa la máquina virtual de Podman).
+- **Apariencia**: fondo translúcido al 72 % en Linux y macOS; fondo sólido con barra de título oscura nativa en Windows 11.
 
 ## Proveedores (vista «APIs»)
 
@@ -287,15 +309,16 @@ Los tests usan `VECTORIA_HOME` temporal (nunca tocan tus datos ni tu llavero) y 
 
 ```
 vectoria/
+  platform_utils.py  abstracciones Linux / macOS / Windows 11 (sin Qt)
   paths.py config.py events.py store.py log.py app.py
   chat.py     chat 1:1 (core sin Qt): streaming, cancelación, coste, presupuesto, política
   providers/  clientes httpx (OpenAI-compatible, Anthropic, mock), SSE, reintentos, precios
-  security/   llavero (KWallet), redacción de secretos
+  security/   llavero nativo (KWallet/Secret Service/Keychain/WinVault), redacción de secretos
   ui/         tema, puente Qt, ventana principal, widgets y vistas
   agents/     AGENT.md, memoria, skills y ContextBuilder
   orchestration/  tablero de tareas, orquestador (scheduler, revisión), aprobaciones, @menciones
   tools/      catálogo, workspace (archivos/git/comandos), worktrees git y sandbox Podman
-templates/  sandbox/  tests/  docs/adr/
+templates/  sandbox/  packaging/  tests/  docs/adr/
 ```
 
 ### Fases
@@ -367,7 +390,7 @@ Comprobación aislada: `PYTHONPATH=tests QT_QPA_PLATFORM=offscreen python3 -m un
 
 ## Fondo translúcido ✨
 
-Fondo negro al **72 % de opacidad** (28 % transparente), siguiendo el efecto de Playloom.
+Fondo negro al **72 % de opacidad** (28 % transparente) en Linux y macOS, siguiendo el efecto de Playloom.
 El texto y los iconos conservan su opacidad y las tarjetas usan una capa clara tenue.
-No aplica desenfoque ni reglas globales de KDE. A pantalla completa el fondo es opaco.
+No aplica desenfoque ni reglas globales de escritorio. A pantalla completa (y en Windows 11, donde usa barra de título oscura nativa) el fondo es opaco.
 Reabre la aplicación para cargar el cambio.

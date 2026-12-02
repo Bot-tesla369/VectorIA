@@ -5,8 +5,8 @@
   planes y resúmenes duplicados. Una tarea: objetivo, ubicación, siguiente paso y validación.
 - Cierre: resultado, pruebas reales y límite pendiente en pocas líneas; commit local del
   alcance propio cuando corresponda. Conserva cambios ajenos. Sin push ni merge sin Daniel.
-- Python/PyQt6 del sistema, `httpx`, `keyring`, `PyYAML`, SQLite. Sin dependencias nuevas
-  innecesarias. Core sin Qt; UI y comentarios en español. Operaciones largas fuera de Qt.
+- Python 3.11+ y PyQt6 (del sistema o `.venv`), `httpx`, `keyring`, `PyYAML`, SQLite. Sin dependencias nuevas innecesarias. Core sin Qt; UI y comentarios en español. Operaciones largas fuera de Qt.
+- Multiplataforma: mantener compatibilidad con Linux (Fedora, Debian/Ubuntu, Arch), Windows 11 y macOS (`platform_utils.py`).
 - Agentes, memoria y skills se resuelven por proyecto (`for_project`).
 - Claves solo en llavero; no leer/copiar credenciales. Privado: no enviar a proveedores CN.
 - API, orquestador y cadena: permisos de `AgentRuntime`; comandos en Podman. CLI aislado,

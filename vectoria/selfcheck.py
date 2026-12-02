@@ -9,9 +9,21 @@ from pathlib import Path
 from . import paths
 
 
+def _default_roots() -> list[Path]:
+    """Raíces de datos de la aplicación evitando duplicados (p. ej. log_dir en macOS)."""
+    candidates = [paths.config_dir(), paths.data_dir(), paths.state_dir(), paths.log_dir()]
+    roots: list[Path] = []
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if any(resolved == r.resolve() or resolved.is_relative_to(r.resolve()) for r in roots):
+            continue
+        roots.append(candidate)
+    return roots
+
+
 def scan(secrets: dict[str, str], roots: list[Path] | None = None) -> list[tuple[str, str]]:
     """Devuelve ``(proveedor, ruta)`` por cada archivo que contiene una clave."""
-    roots = roots or [paths.config_dir(), paths.data_dir(), paths.state_dir()]
+    roots = roots or _default_roots()
     needles = {pid: k.encode() for pid, k in secrets.items() if k}
     hits: list[tuple[str, str]] = []
     for root in roots:
@@ -47,7 +59,7 @@ def run_cli() -> int:
     found = {k: v for k, v in found.items() if v}
     print(f"Claves en el llavero: {', '.join(sorted(found)) or 'ninguna'}")
     hits = scan(found)
-    roots = [paths.config_dir(), paths.data_dir(), paths.state_dir()]
+    roots = _default_roots()
     print("Carpetas revisadas: " + ", ".join(str(r) for r in roots))
     if hits:
         for pid, path in hits:

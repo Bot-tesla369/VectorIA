@@ -1,12 +1,22 @@
 # VectorIA · estado 🧭
 
-Aplicación local para agentes por API o CLI, MCP, plugins, skills y proyectos de carpetas.
-Sin modelos locales (D-029). Rama: `consolidacion-c02`; `main` sin fusionar. Última intervención: Antigravity (T-053).
+Aplicación local para agentes por API o CLI, MCP, plugins, skills y proyectos de carpetas
+(Linux: Fedora, Debian/Ubuntu, Arch; Windows 11; macOS).
+Sin modelos locales (D-029). Rama: `main`. Última intervención: Antigravity (T-054).
 
 Lee este archivo y [REGLAS.md](REGLAS.md); busca solo tu tarea en [TAREAS.md](TAREAS.md).
 Para uso e instalación: [README](../README.md). Después, ve al código afectado.
 
-## Último resultado · 2026-11-30
+## Último resultado · 2026-12-01
+- T-054: soporte multiplataforma para Debian, Arch, Windows 11 y macOS sin nuevas dependencias
+  (`platform_utils.py`, `paths.py`, `selfcheck.py`, `config.py`, `security/{secrets,pathjail}.py`,
+  `tools/{sandbox,git}.py`, `providers/{cli,cli_models,terminal_bridge,terminal_replies}.py`,
+  `mcp/{client,manager}.py`, `plugins/importer.py`, `agents/{invocations,skills}.py`,
+  `ui/{theme,appearance,main_window,terminal_launcher}.py`, `app.py`, `views/{providers,chat,console}.py`).
+  Añadidos `requirements.txt`, `pyproject.toml`, `install.sh` (Fedora/Debian/Arch + `--venv`),
+  `install-macos.sh`, `install.ps1`, `install.bat`, `packaging/{arch/PKGBUILD,debian/build-deb.sh}`
+  y `.github/workflows/ci.yml`. Suite completa: 325 pruebas OK (1 omitida); 13 pruebas nuevas
+  en `tests/test_cross_platform.py`, sintaxis Python 3.11 y `bash -n` OK.
 - T-053: comunicación centralizada entre terminales CLI (kitty) y mixta API ↔ Terminal en chat 1:1
   (`communication.py`, `chat.py`, `runtime.py`, `terminal_bridge.py`, `agents/context.py`,
   `main_window.py`, `views/agents.py`). Cada agente CLI conserva su sesión kitty y VectorIA
@@ -38,6 +48,8 @@ Para uso e instalación: [README](../README.md). Después, ve al código afectad
   en Terminal. No se migran permisos de agentes existentes.
 - MCP real y piloto completo CLI/KDE pendientes (incluye probar relevo multi-terminal con
   kitty real); las pruebas offscreen no los sustituyen.
+- Verificación física pendiente en instalaciones reales de Debian, Arch, Windows 11 y macOS
+  (validado en Fedora Linux con Qt offscreen y mocks de cada plataforma + CI configurada).
 - Plugins: texto y MCP inactivo; ZIP importa/exporta texto, no scripts ni recursos binarios.
 
 ## Relevo

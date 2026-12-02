@@ -17,6 +17,7 @@ from collections import deque
 from typing import Any
 
 from .. import __version__
+from ..platform_utils import popen_group_kwargs, terminate_process_tree
 
 log = logging.getLogger("vectoria.mcp")
 
@@ -53,11 +54,12 @@ class McpClient:
         try:
             self.proc = subprocess.Popen(self.argv, cwd=self.cwd, env=self.env,
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.PIPE, start_new_session=True)
+                                         stderr=subprocess.PIPE, **popen_group_kwargs())
         except OSError as e:
             raise McpError(f"no se pudo ejecutar «{self.argv[0]}»: {e.strerror or e}") from None
         assert self.proc.stdin is not None
-        os.set_blocking(self.proc.stdin.fileno(), False)
+        if os.name != "nt" and hasattr(os, "set_blocking"):
+            os.set_blocking(self.proc.stdin.fileno(), False)
         self._readers = [threading.Thread(target=target, daemon=True, name=name)
                          for target, name in ((self._read, "mcp-stdout"),
                                               (self._read_errors, "mcp-stderr"))]
@@ -83,21 +85,15 @@ class McpClient:
                 proc.stdin.close()
         except OSError:
             pass
-        for sig in (None, signal.SIGTERM, signal.SIGKILL):
-            if sig is not None:
-                try:
-                    os.killpg(proc.pid, sig)
-                except (ProcessLookupError, PermissionError):
-                    pass
+        for graceful in (None, True, False):
+            if graceful is not None:
+                terminate_process_tree(proc, graceful=graceful)
             try:
                 proc.wait(timeout=1.5)
                 break
             except subprocess.TimeoutExpired:
                 continue
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)       # hijos que hayan quedado
-        except (ProcessLookupError, PermissionError):
-            pass
+        terminate_process_tree(proc, graceful=False)       # hijos que hayan quedado
         self._fail("sesión cerrada")
         for thread in self._readers:
             if thread is not threading.current_thread():
@@ -175,6 +171,12 @@ class McpClient:
                 assert self.proc is not None and self.proc.stdin is not None
                 if len(data) > MAX_LINE:
                     raise McpError("petición demasiado grande")
+                if os.name == "nt":
+                    if self._broken:
+                        raise McpError("el servidor no lee las peticiones")
+                    self.proc.stdin.write(data)
+                    self.proc.stdin.flush()
+                    return
                 fd = self.proc.stdin.fileno()
                 deadline = time.monotonic() + 2
                 remaining = memoryview(data)

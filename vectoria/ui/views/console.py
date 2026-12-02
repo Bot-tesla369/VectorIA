@@ -66,8 +66,8 @@ class TerminalRow(QFrame):
         self.refresh()
 
     def refresh(self) -> None:
-        if not self.manager.kitty_available():
-            self.status.setText("kitty no está instalado.")
+        if not self.manager.terminal_available():
+            self.status.setText("No hay una terminal compatible instalada (kitty, Windows Terminal o Terminal.app).")
             self.open_btn.setEnabled(False)
         elif not self.manager.command_available(self.cmd):
             self.status.setText(f"No se encontró «{self.cmd}» en el PATH.")
@@ -105,7 +105,7 @@ class ConsoleView(QWidget):
         self.terminals = KittyTerminalManager()
         layout = QVBoxLayout(self)
         layout.addWidget(label("Terminales CLI", "H2"))
-        layout.addWidget(label("Sesión nativa e independiente en kitty por modelo; "
+        layout.addWidget(label("Sesión nativa e independiente en terminal por modelo; "
                                "cada una se controla con sus propias herramientas y, si el "
                                "agente de Agentes tiene modelo o esfuerzo, con esos.", "Muted", wrap=True))
         self.rows: list[TerminalRow] = []

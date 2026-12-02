@@ -1,0 +1,54 @@
+# Maintainer: Daniel Romero <https://github.com/Bot-tesla369/VectorIA>
+pkgname=vectoria
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Plataforma local de orquestación multiagente (Linux, Windows 11 y macOS)"
+arch=('any')
+url="https://github.com/Bot-tesla369/VectorIA"
+license=('custom')
+depends=(
+  'python>=3.11'
+  'python-pyqt6'
+  'python-httpx'
+  'python-keyring'
+  'python-yaml'
+)
+optdepends=(
+  'podman: ejecución aislada de comandos en sandbox'
+  'kitty: terminales interactivas y puente de chat CLI'
+  'git: worktrees por tarea y plugins desde GitHub'
+  'kwallet: llavero seguro en KDE Plasma'
+  'gnome-keyring: llavero seguro en GNOME/escritorios GTK'
+)
+source=()
+
+package() {
+  local root="${startdir}/../.."
+  install -dm755 "${pkgdir}/usr/share/vectoria"
+  cp -r "${root}/vectoria" "${root}/templates" "${root}/assets" "${root}/sandbox" "${root}/main.py" "${pkgdir}/usr/share/vectoria/"
+  find "${pkgdir}/usr/share/vectoria" -type d -name "__pycache__" -exec rm -rf {} +
+
+  install -dm755 "${pkgdir}/usr/bin"
+  cat > "${pkgdir}/usr/bin/vectoria" <<'EOF'
+#!/usr/bin/env bash
+exec python3 /usr/share/vectoria/main.py "$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/vectoria"
+
+  install -Dm644 "${root}/assets/vectoria.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/vectoria.svg"
+  install -dm755 "${pkgdir}/usr/share/applications"
+  cat > "${pkgdir}/usr/share/applications/vectoria.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=VectorIA
+GenericName=Equipo de agentes de IA
+Comment=Orquesta varios agentes de IA que trabajan como un equipo, en local
+Exec=/usr/bin/vectoria
+Icon=vectoria
+Terminal=false
+Categories=Development;
+Keywords=ia;agentes;llm;orquestador;claude;gpt;gemini;deepseek;
+StartupWMClass=vectoria
+StartupNotify=true
+EOF
+}

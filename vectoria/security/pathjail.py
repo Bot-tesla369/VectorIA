@@ -51,6 +51,10 @@ class PathJail:
         raw = str(path or ".").strip()
         if "\x00" in raw:
             raise JailError("Ruta con caracteres no válidos.", "caracteres")
+        if os.name == "nt":
+            colon_idx = raw.find(":")
+            if colon_idx != -1 and not (colon_idx == 1 and raw[0].isalpha() and len(raw) > 2 and raw[2] in ("\\", "/")):
+                raise JailError("Ruta con caracteres no válidos.", "caracteres")
         candidate = Path(raw)
         if not candidate.is_absolute():
             candidate = self.root / candidate
@@ -69,4 +73,5 @@ class PathJail:
         return resolved
 
     def rel(self, path: Path) -> str:
-        return str(path.resolve().relative_to(self.root)) or "."
+        rel_path = path.resolve().relative_to(self.root)
+        return rel_path.as_posix() if rel_path.parts else "."

@@ -4,12 +4,14 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from helpers import TempHomeTestCase
+from helpers import TempHomeTestCase, try_symlink
 
 from vectoria import paths
 from vectoria.config import Settings
@@ -52,19 +54,24 @@ class PathJailTest(unittest.TestCase):
         (self.root / "src").mkdir(parents=True)
         (self.root / "src/a.py").write_text("x")
         (self.tmp / "fuera.txt").write_text("secreto")
-        os.symlink(self.tmp / "fuera.txt", self.root / "enlace")
-        os.symlink(self.root / "src", self.root / "enlace_ok")
+        self.has_symlinks = (
+            try_symlink(self.tmp / "fuera.txt", self.root / "enlace")
+            and try_symlink(self.root / "src", self.root / "enlace_ok")
+        )
         self.jail = PathJail(self.root)
 
     def test_allowed(self):
         self.assertEqual(self.jail.resolve("src/a.py"), (self.root / "src/a.py").resolve())
         self.assertEqual(self.jail.resolve(str(self.root / "src")), (self.root / "src").resolve())
-        self.assertTrue(self.jail.resolve("enlace_ok/a.py").exists())
+        if self.has_symlinks:
+            self.assertTrue(self.jail.resolve("enlace_ok/a.py").exists())
         self.assertEqual(self.jail.resolve("src/../src/a.py").name, "a.py")
 
     def test_escapes_blocked(self):
-        for bad in ("../fuera.txt", "src/../../fuera.txt", "/etc/passwd", "enlace", "~/x",
-                    str(self.tmp)):
+        bad_paths = ["../fuera.txt", "src/../../fuera.txt", "/etc/passwd", "~/x", str(self.tmp)]
+        if self.has_symlinks:
+            bad_paths.append("enlace")
+        for bad in bad_paths:
             with self.assertRaises(JailError, msg=bad):
                 p = self.jail.resolve(bad)
                 if bad == "~/x":  # «~» no se expande: queda dentro como carpeta literal
@@ -203,20 +210,36 @@ class WorkspaceTest(TempHomeTestCase):
 class SandboxTest(TempHomeTestCase):
     def test_command_line_flags(self):
         sb = Sandbox(Settings(), podman="/usr/bin/podman")
-        cmd = sb.command_line("pytest -q", self.home)
-        for flag in ("--rm", "--network=none", "--userns=keep-id", "--cap-drop=ALL",
-                     "no-new-privileges", "--pids-limit", "--memory", "--cpus"):
-            self.assertTrue(any(flag in c for c in cmd), flag)
-        self.assertIn(f"{self.home.resolve()}:/work:Z", cmd)
-        self.assertEqual(cmd[-3:], ["sh", "-c", "pytest -q"])
-        self.assertIn("--network=pasta", sb.command_line("x", self.home, network=True))
-        self.assertFalse(any(c.startswith("-e") or c == "--env" for c in cmd))
+        with patch("vectoria.tools.sandbox.is_linux", return_value=True), \
+             patch("vectoria.tools.sandbox.selinux_enforcing", return_value=True), \
+             patch("vectoria.tools.sandbox.shutil.which", return_value="/usr/bin/pasta"):
+            cmd = sb.command_line("pytest -q", self.home)
+            for flag in ("--rm", "--network=none", "--userns=keep-id", "--cap-drop=ALL",
+                         "no-new-privileges", "--pids-limit", "--memory", "--cpus"):
+                self.assertTrue(any(flag in c for c in cmd), flag)
+            self.assertIn(f"{self.home.resolve()}:/work:Z", cmd)
+            self.assertEqual(cmd[-3:], ["sh", "-c", "pytest -q"])
+            self.assertIn("--network=pasta", sb.command_line("x", self.home, network=True))
+            self.assertFalse(any(c.startswith("-e") or c == "--env" for c in cmd))
 
     def test_fake_podman_run_truncation_and_missing(self):
-        fake = self.home / "podman"
-        fake.write_text("#!/bin/sh\nif [ \"$1\" = image ]; then exit 0; fi\n"
-                        "python3 -c 'print(\"x\" * 200000)'\nexit 3\n")
-        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        if sys.platform == "win32":
+            script = self.home / "fake_podman.py"
+            script.write_text(
+                "import sys\n"
+                "if len(sys.argv) > 1 and sys.argv[1] == 'image': sys.exit(0)\n"
+                "print('x' * 200000)\n"
+                "sys.exit(3)\n",
+                encoding="utf-8",
+            )
+            fake = self.home / "podman.cmd"
+            fake.write_text(f'@echo off\n"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+        else:
+            fake = self.home / "podman"
+            fake.write_text("#!/bin/sh\nif [ \"$1\" = image ]; then exit 0; fi\n"
+                            f"{sys.executable} -c 'print(\"x\" * 200000)'\nexit 3\n",
+                            encoding="utf-8")
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         s = Settings()
         s.set("sandbox.max_output_kb", 1)
         res = Sandbox(s, podman=str(fake)).run("pytest", self.home)

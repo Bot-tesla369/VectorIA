@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import selectors
 import shutil
@@ -15,8 +16,9 @@ import tempfile
 import threading
 import time
 import uuid
-from typing import Callable
+from typing import Callable, Iterator
 
+from ..platform_utils import base_env, find_executable, popen_group_kwargs
 from ..security.redact import redact
 from ..tools.sandbox import BoundedOutput, _capture, _kill_group
 from .base import (ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError,
@@ -36,10 +38,35 @@ CLAUDE_MODELS = ["default", "fable", "opus", "sonnet", "haiku"]
 GEMINI_MODELS = ["default"]
 # Ubicaciones habituales fuera del PATH de una sesión gráfica (la app ChatGPT trae Codex).
 EXTRA_PATHS = {
-    "claude": ["~/.local/bin/claude", "~/.claude/local/claude", "~/.npm-global/bin/claude"],
-    "codex": ["/usr/lib/chatgpt/resources/codex", "/opt/ChatGPT/resources/codex",
-              "~/.local/bin/codex", "~/.npm-global/bin/codex"],
-    "agy": ["~/.local/bin/agy", "~/.npm-global/bin/agy"],
+    "claude": [
+        "~/.local/bin/claude",
+        "~/.claude/local/claude",
+        "~/.npm-global/bin/claude",
+        "/opt/homebrew/bin/claude",
+        "/usr/local/bin/claude",
+        r"%APPDATA%\npm\claude.cmd",
+        r"%USERPROFILE%\.local\bin\claude.exe",
+        r"%LOCALAPPDATA%\Programs\claude\claude.exe",
+    ],
+    "codex": [
+        "/usr/lib/chatgpt/resources/codex",
+        "/opt/ChatGPT/resources/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex",
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex",
+        "~/.local/bin/codex",
+        "~/.npm-global/bin/codex",
+        r"%APPDATA%\npm\codex.cmd",
+        r"%USERPROFILE%\.local\bin\codex.exe",
+    ],
+    "agy": [
+        "~/.local/bin/agy",
+        "~/.npm-global/bin/agy",
+        "/opt/homebrew/bin/agy",
+        "/usr/local/bin/agy",
+        r"%APPDATA%\npm\agy.cmd",
+        r"%USERPROFILE%\.local\bin\agy.exe",
+    ],
 }
 # Id de proveedor → ejecutable (ver EXTRA_PATHS) y nombre para mensajes.
 PROFILE_BY_PID = {"claude-cli": "claude", "codex-cli": "codex", "gemini-cli": "agy"}
@@ -47,14 +74,7 @@ PROFILE_NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Gemini (Anti
 
 
 def resolve_command(profile: str) -> str | None:
-    found = shutil.which(profile)
-    if found:
-        return found
-    for candidate in EXTRA_PATHS.get(profile, []):
-        path = os.path.expanduser(candidate)
-        if os.path.isfile(path) and os.access(path, os.X_OK):
-            return path
-    return None
+    return find_executable(profile, EXTRA_PATHS.get(profile, []))
 
 
 def codex_catalog() -> list[tuple[str, str, tuple[str, ...]]]:
@@ -118,9 +138,47 @@ def known_models(pid: str) -> list[str]:
 
 def cli_env() -> dict[str, str]:
     # Lista positiva: tampoco pasan helpers, proxies, endpoints ni tokens heredados.
-    keep = ("HOME", "PATH", "USER", "LANG", "LC_ALL", "XDG_RUNTIME_DIR",
-            "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CODEX_HOME")
-    return {k: os.environ[k] for k in keep if k in os.environ}
+    return base_env("CODEX_HOME", "CLAUDE_CONFIG_DIR")
+
+
+def _iter_pipe_chunks_threaded(proc: "subprocess.Popen[bytes]", cancel: threading.Event,
+                               deadline: float, profile: str,
+                               timeout: float) -> Iterator[tuple[int, bytes]]:
+    """Lee stdout/stderr en hilos demonio para plataformas sin ``select`` en pipes (Windows)."""
+    assert proc.stdout is not None and proc.stderr is not None
+    q: "queue.Queue[tuple[int, bytes]]" = queue.Queue(maxsize=32)
+
+    def pump(idx: int, stream) -> None:
+        try:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                q.put((idx, chunk))
+        except (OSError, ValueError):
+            pass
+        finally:
+            q.put((idx, b""))
+
+    for idx, stream in ((0, proc.stdout), (1, proc.stderr)):
+        threading.Thread(target=pump, args=(idx, stream), daemon=True,
+                         name=f"vectoria-cli-{idx}").start()
+
+    open_streams = 2
+    while open_streams > 0 or proc.poll() is None:
+        if cancel.is_set():
+            raise ProviderError("cancelled")
+        if time.monotonic() > deadline:
+            raise ProviderError("timeout", f"{profile} superó {timeout:g} s.")
+        try:
+            idx, chunk = q.get(timeout=0.05)
+        except queue.Empty:
+            if open_streams == 0 and proc.poll() is not None:
+                break
+            continue
+        if not chunk:
+            open_streams -= 1
+        yield idx, chunk
 
 
 class CliProvider(Provider):
@@ -139,7 +197,10 @@ class CliProvider(Provider):
     def test_connection(self) -> tuple[bool, str]:
         # No hace inferencia ni consume cuota. Autenticación: solo en el primer envío.
         name = PROFILE_NAMES.get(self.profile, self.profile)
-        ok = shutil.which(self.command[0]) is not None or os.access(self.command[0], os.X_OK)
+        cmd0 = self.command[0]
+        ok = shutil.which(cmd0) is not None or (
+            os.path.isfile(cmd0) and (os.name == "nt" or os.access(cmd0, os.X_OK))
+        )
         return ok, ("Ejecutable disponible; sesión y cuota sin verificar." if ok else
                     f"No está instalado {name} o no está en PATH.")
 
@@ -319,45 +380,56 @@ class CliProvider(Provider):
             try:
                 proc = subprocess.Popen(self.argv(req.model, req.effort), cwd=cwd, env=cli_env(), stdin=stdin,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        start_new_session=True)
+                                        **popen_group_kwargs())
             except OSError:
                 raise ProviderError("config", f"No se pudo iniciar {self.profile}; comprueba su instalación y PATH.") from None
             assert proc.stdout is not None and proc.stderr is not None
-            sel = selectors.DefaultSelector()
-            buffers = {proc.stdout.fileno(): bytearray(), proc.stderr.fileno(): bytearray()}
-            sel.register(proc.stdout, selectors.EVENT_READ)
-            sel.register(proc.stderr, selectors.EVENT_READ)
+            sel = None if os.name == "nt" else selectors.DefaultSelector()
+            buffers = {0: bytearray(), 1: bytearray()}
+            if sel is not None:
+                sel.register(proc.stdout, selectors.EVENT_READ, data=0)
+                sel.register(proc.stderr, selectors.EVENT_READ, data=1)
             deadline = time.monotonic() + self.timeout
+
+            def process_chunk(idx: int, chunk: bytes) -> None:
+                nonlocal total
+                if chunk:
+                    total += len(chunk)
+                    if total > self.limit:
+                        raise ProviderError("bad_request", "La salida CLI superó el límite; proceso detenido.")
+                    buffers[idx].extend(chunk)
+                buf = buffers[idx]
+                while b"\n" in buf or (not chunk and buf):
+                    line, sep, rest = buf.partition(b"\n")
+                    buf[:] = rest
+                    if idx == 1:
+                        out.add(line + sep)
+                        continue
+                    try:
+                        obj = json.loads(line)
+                        if not isinstance(obj, dict):
+                            raise ValueError
+                        event(obj)
+                    except (ValueError, TypeError, AttributeError):
+                        raise ProviderError("bad_request", "Salida JSON del CLI no reconocida.") from None
+
             try:
-                while sel.get_map() or proc.poll() is None:
-                    if cancel.is_set():
-                        raise ProviderError("cancelled")
-                    if time.monotonic() > deadline:
-                        raise ProviderError("timeout", f"{self.profile} superó {self.timeout:g} s.")
-                    for key, _ in sel.select(0.05):
-                        fd = key.fd
-                        chunk = os.read(fd, 65536)
-                        if chunk:
-                            total += len(chunk)
-                            if total > self.limit:
-                                raise ProviderError("bad_request", "La salida CLI superó el límite; proceso detenido.")
-                            buffers[fd].extend(chunk)
-                        else:
-                            sel.unregister(key.fileobj)
-                        buf = buffers[fd]
-                        while b"\n" in buf or (not chunk and buf):
-                            line, sep, rest = buf.partition(b"\n")
-                            buf[:] = rest
-                            if fd == proc.stderr.fileno():
-                                out.add(line + sep)
-                                continue
-                            try:
-                                obj = json.loads(line)
-                                if not isinstance(obj, dict):
-                                    raise ValueError
-                                event(obj)
-                            except (ValueError, TypeError, AttributeError):
-                                raise ProviderError("bad_request", "Salida JSON del CLI no reconocida.") from None
+                if sel is None:
+                    for idx, chunk in _iter_pipe_chunks_threaded(
+                            proc, cancel, deadline, self.profile, self.timeout):
+                        process_chunk(idx, chunk)
+                else:
+                    while sel.get_map() or proc.poll() is None:
+                        if cancel.is_set():
+                            raise ProviderError("cancelled")
+                        if time.monotonic() > deadline:
+                            raise ProviderError("timeout", f"{self.profile} superó {self.timeout:g} s.")
+                        for key, _ in sel.select(0.05):
+                            idx = key.data
+                            chunk = os.read(key.fd, 65536)
+                            if not chunk:
+                                sel.unregister(key.fileobj)
+                            process_chunk(idx, chunk)
                 proc.wait(timeout=1)
                 if error or proc.returncode or not completed:
                     detail = redact(error or out.text() or "El CLI terminó sin respuesta completa.")[:2000]
@@ -370,7 +442,8 @@ class CliProvider(Provider):
                 # También elimina descendientes que retengan las tuberías después de salir.
                 _kill_group(proc)
                 proc.wait(timeout=5)
-                sel.close()
+                if sel is not None:
+                    sel.close()
                 proc.stdout.close()
                 proc.stderr.close()
         response.text = "".join(text_parts)

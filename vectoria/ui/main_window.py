@@ -1,7 +1,9 @@
 """Ventana principal de VectorIA."""
 from __future__ import annotations
 
+import ctypes
 import logging
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -85,7 +87,10 @@ class MainWindow(QMainWindow):
         self.current_view = "chat"
         self.conversation_id: int | None = None
 
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        if sys.platform != "win32":
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        else:
+            self._apply_windows_dark_titlebar()
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(str(T.ASSETS_DIR / "vectoria.svg")))
         self.resize(1440, 900)
@@ -995,8 +1000,19 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def _apply_windows_dark_titlebar(self) -> None:
+        """Solicita barra de título oscura nativa en Windows 11 (DWMWA_USE_IMMERSIVE_DARK_MODE)."""
+        try:
+            hwnd = int(self.winId())
+            value = ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, 20, ctypes.byref(value), ctypes.sizeof(value)
+            )
+        except Exception:
+            pass
+
     def notify(self, title: str, text: str) -> None:
-        """Notificación de escritorio (KDE) a través de la bandeja."""
+        """Notificación de escritorio a través de la bandeja."""
         if self.tray is not None:
             self.tray.showMessage(title, text, self.windowIcon(), 6000)
 

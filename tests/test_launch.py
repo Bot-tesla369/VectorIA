@@ -43,6 +43,7 @@ class ReloadTest(TempHomeTestCase):
 
 
 class LauncherTest(TempHomeTestCase):
+    @unittest.skipIf(os.name == "nt", "install.sh es un lanzador POSIX")
     def test_launcher_explains_a_moved_folder(self):
         app = self.home / "app"
         shutil.copytree(ROOT / "assets", app / "assets")

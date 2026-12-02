@@ -13,7 +13,7 @@ import tracemalloc
 import unittest
 from pathlib import Path
 
-from helpers import TempHomeTestCase
+from helpers import TempHomeTestCase, pid_alive
 
 from vectoria.config import Settings
 from vectoria.tools.sandbox import Sandbox
@@ -32,10 +32,16 @@ if args[0] == "rm":
         fh.write(" ".join(args) + "\\n")
     pidfile = state / (name + ".pid")
     if pidfile.exists():
-        try:
-            os.killpg(int(pidfile.read_text()), signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        pid = int(pidfile.read_text())
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+        else:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         pidfile.unlink()
     sys.exit(0)
 name = args[args.index("--name") + 1] if "--name" in args else "sin-nombre"
@@ -44,13 +50,15 @@ if args[0] == "build":
     mode = "flood-exit"
 if mode.startswith("flood"):
     block = b"o" * 65536
+    fd1 = sys.stdout.fileno()
+    fd2 = sys.stderr.fileno()
     for i in range(1600):                      # ~100 MB repartidos entre stdout y stderr
-        os.write(1 if i % 2 else 2, block)
-    os.write(1, b"FINAL-DE-LA-SALIDA")
+        os.write(fd1 if i % 2 else fd2, block)
+    os.write(fd1, b"FINAL-DE-LA-SALIDA")
     sys.exit(0 if mode == "flood-exit" else 3)
 if mode == "hang":
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
-                             start_new_session=True)
+    kw = {{"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}} if sys.platform == "win32" else {{"start_new_session": True}}
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **kw)
     (state / (name + ".pid")).write_text(str(child.pid))
     print("arrancado", flush=True)
     child.wait()
@@ -65,11 +73,7 @@ print("salida corta")
 
 
 def alive(pid: int) -> bool:
-    try:
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
-        return False
+    return pid_alive(pid)
 
 
 class SandboxLimitsTest(TempHomeTestCase):
@@ -77,9 +81,17 @@ class SandboxLimitsTest(TempHomeTestCase):
         super().setUp()
         self.state = self.home / "estado"
         self.state.mkdir()
-        self.fake = self.home / "podman"
-        self.fake.write_text(FAKE_PODMAN.format(python=sys.executable, state=str(self.state)))
-        self.fake.chmod(0o755)
+        if sys.platform == "win32":
+            script = self.home / "fake_podman.py"
+            script.write_text(FAKE_PODMAN.format(python=sys.executable, state=str(self.state)),
+                              encoding="utf-8")
+            self.fake = self.home / "podman.cmd"
+            self.fake.write_text(f'@echo off\n"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+        else:
+            self.fake = self.home / "podman"
+            self.fake.write_text(FAKE_PODMAN.format(python=sys.executable, state=str(self.state)),
+                                 encoding="utf-8")
+            self.fake.chmod(0o755)
         self.settings = Settings()
         self.settings.set("sandbox.max_output_kb", 8)
         self.sb = Sandbox(self.settings, podman=str(self.fake))

@@ -13,7 +13,7 @@ INVOCATION = re.compile(r'(?<!\S)//([a-z0-9][a-z0-9_-]{0,63})(?=\s|$)')
 
 def aliases() -> dict[str, str]:
     try:
-        data = json.loads((paths.config_dir() / 'skill_aliases.json').read_text())
+        data = json.loads((paths.config_dir() / 'skill_aliases.json').read_text(encoding='utf-8'))
         return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)
                 and NAME_RE.fullmatch(k) and NAME_RE.fullmatch(v)}
     except (OSError, ValueError, AttributeError):

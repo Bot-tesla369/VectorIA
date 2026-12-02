@@ -1,0 +1,4 @@
+PyQt6>=6.4
+httpx>=0.24
+keyring>=23.0
+PyYAML>=6.0

@@ -7,7 +7,7 @@ import threading
 import time
 from unittest.mock import patch
 
-from helpers import ROOT, TempHomeTestCase
+from helpers import ROOT, TempHomeTestCase, pid_alive
 from vectoria import events as E, paths
 from vectoria.agents.definition import AgentRepository
 from vectoria.agents.skills import SkillRepository
@@ -98,8 +98,7 @@ class CliTest(TempHomeTestCase):
                 if timer:
                     timer.cancel()
             for pid in json.loads(state.read_text()):
-                stat = Path(f"/proc/{pid}/stat")
-                self.assertTrue(not stat.exists() or stat.read_text().split()[2] == "Z")
+                self.assertFalse(pid_alive(pid))
 
     def test_tools_parsed_but_never_executed_by_provider(self):
         state = self.home / "script.json"

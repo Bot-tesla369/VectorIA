@@ -1,6 +1,28 @@
 # Pendientes 📌
 
-Siguientes IDs: T-054, P-027, D-031. Ejecutar solo lo solicitado; no todo este listado.
+Siguientes IDs: T-055, P-027, D-031. Ejecutar solo lo solicitado; no todo este listado.
+
+## T-054 · implementada · soporte multiplataforma (Debian, Arch, Windows 11 y macOS) 🌐
+Objetivo: hacer disponible VectorIA en Debian/Ubuntu, Arch Linux, Windows 11 y macOS
+conservando compatibilidad con Fedora/KDE y sin añadir dependencias externas nuevas.
+Código: `platform_utils.py`, `paths.py`, `selfcheck.py`, `config.py`, `app.py`,
+`security/{secrets,pathjail}.py`, `tools/{sandbox,git}.py`,
+`providers/{cli,cli_models,terminal_bridge,terminal_replies}.py`, `mcp/{client,manager}.py`,
+`plugins/importer.py`, `agents/{invocations,skills}.py`,
+`ui/{theme,appearance,main_window,terminal_launcher}.py`, `ui/views/{providers,chat,console}.py`,
+`requirements.txt`, `pyproject.toml`, `install.sh`, `install-macos.sh`, `install.ps1`,
+`install.bat`, `packaging/arch/PKGBUILD`, `packaging/debian/build-deb.sh`,
+`.github/workflows/ci.yml`, `README.md`, `tests/test_cross_platform.py`.
+Implementado: rutas nativas por SO (`XDG`, macOS `Application Support`/`Logs`, Windows
+`APPDATA`/`LOCALAPPDATA`); subprocesos y captura por hilos en Windows (`_capture_threaded`,
+`_iter_pipe_chunks_threaded`, `taskkill`, `McpClient._send`); `os.devnull` y rutas POSIX en
+registros; `Sandbox` condicional (`--userns=keep-id` y `:Z` solo con Linux/SELinux);
+`TerminalLauncher` con fallbacks Linux (`konsole`, `alacritty`, etc.), `Terminal.app` en macOS
+y Windows Terminal/PowerShell en Windows 11; fuentes/barra oscura nativa en Windows 11 y
+compatibilidad Qt 6.4+ (`hasattr(ColorRole, "Accent")`); instaladores y paquetes `.deb`/`PKGBUILD`.
+Validación: 325 pruebas de la suite general OK (1 omitida) en offscreen, incluidas 13
+pruebas en `tests/test_cross_platform.py`, validación sintáctica Python 3.11 y `bash -n`.
+Verificación física pendiente en equipos/CI de Debian, Arch, Windows 11 y macOS.
 
 ## T-053 · implementada · comunicación entre terminales CLI y revisión API 📨
 Objetivo: permitir que sesiones CLI independientes en kitty se envíen tareas/consultas y reciban
