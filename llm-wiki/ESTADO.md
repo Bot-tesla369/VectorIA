@@ -16,7 +16,8 @@ Para uso e instalación: [README](../README.md). Después, ve al código afectad
   Añadidos `requirements.txt`, `pyproject.toml`, `install.sh` (Fedora/Debian/Arch + `--venv`),
   `install-macos.sh`, `install.ps1`, `install.bat`, `packaging/{arch/PKGBUILD,debian/build-deb.sh}`
   y `.github/workflows/ci.yml`. Suite completa: 325 pruebas OK (1 omitida); 13 pruebas nuevas
-  en `tests/test_cross_platform.py`, sintaxis Python 3.11 y `bash -n` OK.
+  en `tests/test_cross_platform.py`, sintaxis Python 3.11 y `bash -n` OK. Añadidas 5 capturas
+  de la interfaz en `docs/screenshots/` e integradas en `README.md`.
 - T-053: comunicación centralizada entre terminales CLI (kitty) y mixta API ↔ Terminal en chat 1:1
   (`communication.py`, `chat.py`, `runtime.py`, `terminal_bridge.py`, `agents/context.py`,
   `main_window.py`, `views/agents.py`). Cada agente CLI conserva su sesión kitty y VectorIA

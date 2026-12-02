@@ -5,6 +5,29 @@ Plataforma **local** de orquestación multiagente para **Linux** (Fedora, Debian
 > **Estado:** beta · agentes, APIs, MCP, plugins declarativos y clientes CLI.
 > Claude Code y Codex: integración probada con procesos simulados; piloto real pendiente.
 
+## Vista previa de la interfaz 🖥️
+
+![Chat multiagente de VectorIA](docs/screenshots/chat.png)
+
+*Vista principal de **Chat**: conversación coordinada entre `@orquestador`, `@investigador` y `@programador`, proyectos por carpeta, barra de consumo API/CLI y aprobaciones humanas.*
+
+| Oficina virtual (`Ctrl+2`) | Tablero de tareas (`Ctrl+3`) |
+|---|---|
+| [![Oficina virtual](docs/screenshots/office.png)](docs/screenshots/office.png)<br>Actividad en vivo de cada agente, conexiones entre escritorios y sala de revisión. | [![Tablero de tareas](docs/screenshots/tasks.png)](docs/screenshots/tasks.png)<br>Flujo Kanban desde *Pendiente* hasta *Listo para integrar* con worktrees aislados. |
+| **Almacén de agentes (CLI y APIs)** | **Proveedores y presupuestos (APIs)** |
+| [![Agentes CLI y API](docs/screenshots/agents.png)](docs/screenshots/agents.png)<br>Perfiles CLI y API con modelo, esfuerzo, herramientas, permisos y memoria. | [![Proveedores API](docs/screenshots/providers.png)](docs/screenshots/providers.png)<br>Claves en el llavero del sistema, política regional `US`/`CN` y tarifas por modelo. |
+
+<details>
+<summary>Explorar todas las vistas incluidas en las capturas</summary>
+
+- [**Chat (`docs/screenshots/chat.png`)**](docs/screenshots/chat.png): menciones `@agente`, skills `//nombre`, comandos `/` nativos y seguimiento de gasto API/CLI en tiempo real.
+- [**Oficina virtual (`docs/screenshots/office.png`)**](docs/screenshots/office.png): vista cenital 2D con estados por agente, panel de actividad reciente y tarjeta en la sala de revisión.
+- [**Tareas (`docs/screenshots/tasks.png`)**](docs/screenshots/tasks.png): seguimiento por columnas, coste por tarea e integración mediante merge local `--no-ff`.
+- [**Agentes (`docs/screenshots/agents.png`)**](docs/screenshots/agents.png): edición en formulario o Markdown, duplicado sin memoria y alcance por proyecto.
+- [**APIs (`docs/screenshots/providers.png`)**](docs/screenshots/providers.png): configuración de claves cifradas en el llavero nativo, presupuestos diarios y tabla de precios.
+
+</details>
+
 ## Agentes CLI y API 🛠️
 
 **Agentes** es un almacén con secciones **CLI** y **APIs**. Puedes crear perfiles de ambos tipos,
