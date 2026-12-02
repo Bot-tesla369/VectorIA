@@ -12,8 +12,9 @@ Para uso e instalación: [README](../README.md). Después, ve al código afectad
   conserva la terminal para resolverlos antes de reenviar. Las sesiones nuevas también
   esperan a que el CLI esté listo. El chat CLI difiere la consulta de claves de API.
   En kitty real se reprodujo el cierre de Claude y se verificaron dos sesiones separadas
-  de Opus 5.5 y Sonnet 5.5. En Flashpile se comprobó el encargo de Creativo a Programador
-  desde el chat. Se observó el aviso de confianza de Codex y el de ingreso de
+  de Opus 5.5 y Sonnet 5.5. En Flashpile se comprobó desde el chat el encargo de Creativo
+  a Programador, la respuesta al remitente y una segunda ronda supervisada. Se observó el
+  aviso de confianza de Codex y el de ingreso de
   Antigravity. El aviso de confianza de Antigravity se validó con texto de su CLI en pruebas.
   Suite Qt offscreen: 328 pruebas superadas y una omitida.
 
@@ -57,15 +58,14 @@ Para uso e instalación: [README](../README.md). Después, ve al código afectad
   consultas `send_message` siguen limitadas a destinatarios API.
 - Consultas API secuenciales; paralelismo mediante Orquestador o múltiples `<vectoria_send>`
   en Terminal. No se migran permisos de agentes existentes.
-- MCP real y piloto completo CLI/KDE pendientes (incluye probar relevo multi-terminal con
-  kitty real); las pruebas offscreen no los sustituyen.
+- Pendientes las comprobaciones completas de MCP y del chat con Codex y Antigravity en KDE.
 - Verificación física pendiente en instalaciones reales de Debian, Arch, Windows 11 y macOS
   (validado en Fedora Linux con Qt offscreen y mocks de cada plataforma + CI configurada).
 - Plugins: texto y MCP inactivo; ZIP importa/exporta texto, no scripts ni recursos binarios.
 
 ## Relevo
-Siguiente paso: probar en KDE con sesiones kitty reales un flujo multi-agente Terminal
-(p. ej. Gemini → Claude + Codex) y una respuesta Terminal normal desde la ventana instalada.
+Siguiente paso: probar en KDE un relevo que combine distintos proveedores CLI, por ejemplo
+Antigravity → Claude Code + Codex.
 Cada agente usa solo `AGENT.md` y memoria (sin `USER.md` ni perfiles).
 La wiki anterior está en `archivo/wiki-antes-de-compactar-2026-11-29.tar.gz`;
 consultarla solo si hace falta un detalle histórico. No es lectura de arranque.
