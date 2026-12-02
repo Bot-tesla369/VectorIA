@@ -9,17 +9,14 @@ protocolo sin cabecera de ``CliProvider``, que el orquestador y la cadena siguen
 porque necesitan sus llamadas a herramienta estructuradas). Una sesión por agente,
 reutilizada entre envíos: el propio CLI conserva su memoria de conversación.
 
-No se reenvían los mensajes de otros agentes del chat compartido. Las instrucciones del
-``AGENT.md``, la memoria y el catálogo de skills se anteponen una sola vez por conversación y
-cuando cambian. El
-modelo/esfuerzo se fija al abrir la sesión (``native_flags``); si cambia en Agentes, se
-abre otra.
+Los mensajes dirigidos entre agentes llegan a través de la mensajería de VectorIA. Las
+instrucciones del ``AGENT.md``, la memoria y el catálogo de skills se anteponen una sola vez
+por conversación y cuando cambian. El modelo y el esfuerzo se fijan al abrir la sesión
+(``native_flags``); si cambian en Agentes, se abre otra.
 
 A VectorIA vuelven la respuesta final y los contadores disponibles del turno, leídos
 del registro de sesión del CLI (``terminal_replies.py``).
 
-``kitty @`` y el arranque con ``--listen-on``/``allow_remote_control`` no se han probado
-todavía con kitty real.
 """
 from __future__ import annotations
 
@@ -82,6 +79,28 @@ def _kitty_remote(socket_path: str, *args: str, data: str | None = None,
     except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout if out.returncode == 0 else None
+
+
+def _require_chat_screen(screen: str) -> None:
+    """Detecta diálogos de arranque que capturan el Enter destinado al chat."""
+    text = " ".join(screen.casefold().split())
+    if any(prompt in text for prompt in (
+        "trust this folder", "do you trust", "trust this workspace",
+        "workspace trust", "trust and continue", "trust folder", "confías en",
+        "confiar en esta",
+    )):
+        raise RuntimeError(
+            "El CLI pide confirmar la confianza en la carpeta. Abre la terminal kitty "
+            "de este agente, confirma allí si confías en el proyecto y vuelve a enviar."
+        )
+    if any(prompt in text for prompt in (
+        "not signed in", "select login method", "choose a login method",
+        "sign in with chatgpt", "sign in with google", "log in", "iniciar sesión",
+    )):
+        raise RuntimeError(
+            "El CLI requiere iniciar sesión. Abre la terminal kitty de este agente, "
+            "completa el inicio de sesión y vuelve a enviar."
+        )
 
 
 @dataclass
@@ -147,7 +166,8 @@ class TerminalBridge:
                 raise RuntimeError("kitty no está instalado.")
             sock = _runtime_dir() / f"v-{uuid.uuid4().hex[:8]}.sock"
             # Minimizada por defecto: no debe robarle espacio de pantalla a Daniel.
-            args = [kitty_exe, "--start-as=minimized", "-o", "allow_remote_control=yes",
+            args = [kitty_exe, "--start-as=minimized", "--class=vectoria-cli",
+                    "-o", "allow_remote_control=yes",
                     "--listen-on", f"unix:{sock}", "--title", f"VectorIA · {label} (chat)",
                     "--", exe, *native_flags(profile, model, effort)]
             process = subprocess.Popen(args, cwd=directory, **popen_group_kwargs())
@@ -165,13 +185,19 @@ class TerminalBridge:
         screen, since = "", time.monotonic()
         rkw = self._remote_kw(session)
         while time.monotonic() < deadline and not cancel.is_set():
+            if not session.is_running():
+                raise RuntimeError("La terminal se cerró antes de estar lista.")
             current = _kitty_remote(session.socket_path, "get-text", **rkw) or ""
+            _require_chat_screen(current)
             if current != screen:
                 screen, since = current, time.monotonic()
             elif screen.strip() and time.monotonic() - since >= self.ready_idle:
-                break
+                session.ready = True
+                return
             time.sleep(self.poll_interval)
-        session.ready = True
+        if not cancel.is_set():
+            raise RuntimeError("La terminal kitty no quedó lista. Revisa el inicio de sesión "
+                               "o cualquier diálogo abierto y vuelve a enviar.")
 
     def send(self, session: BridgeSession, text: str) -> None:
         # Pegado entre corchetes a mano: «--bracketed-paste» de kitty añade además un pegado

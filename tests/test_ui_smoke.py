@@ -318,6 +318,18 @@ class MainWindowSmokeTest(TempHomeTestCase):
         win.close()
         self.assertEqual(_qt_messages, [], _qt_messages)
 
+    def test_cli_chat_does_not_read_api_keys_until_the_api_panel_opens(self):
+        from unittest.mock import patch
+
+        self.settings.set("chat.agent", "claude")
+        with patch.object(self.registry.secrets, "get", wraps=self.registry.secrets.get) as get:
+            win = self._window()
+            self.assertEqual(win.active_agent().id, "claude")
+            get.assert_not_called()
+            win.go("providers")
+            _app.processEvents()
+            self.assertTrue(get.called)
+
     def test_chat_to_terminal_type_agent_uses_the_kitty_bridge(self):
         """Chat 1:1 con un agente Tipo Terminal: K2, no CliProvider (decisión de Daniel)."""
         from unittest.mock import MagicMock, patch

@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from helpers import ROOT  # noqa: F401
 
-from vectoria.providers.terminal_bridge import TerminalBridge
+from vectoria.providers.terminal_bridge import BridgeSession, TerminalBridge
 from vectoria.providers.terminal_replies import Reply, ReplyReader
 
 
@@ -45,6 +45,55 @@ class TerminalBridgeTest(unittest.TestCase):
         self.assertIs(bridge.ensure_open("claude", "claude-cli", "Claude Code", cwd="/tmp",
                                          model="opus", effort="high"), session)
         self.assertEqual(popen.call_count, 1)
+
+    @patch("vectoria.providers.terminal_bridge._kitty_remote")
+    def test_trust_prompt_keeps_the_session_open_without_typing(self, remote):
+        bridge = TerminalBridge(poll_interval=0.001, ready_idle=0.001)
+        session = BridgeSession("creativo", "claude", "/x", fake_popen())
+        remote.return_value = ("Accessing workspace:\n ❯ No, exit\n   Yes, I trust\n"
+                               "this folder\n Enter to confirm · Esc to cancel")
+        with patch.object(bridge, "send") as send, patch.object(
+            bridge, "wait_for_reply", return_value=(Reply("Hola"), False)
+        ):
+            with self.assertRaisesRegex(RuntimeError, "confirmar la confianza"):
+                bridge.ask(session, "hola", threading.Event())
+            send.assert_not_called()
+            self.assertTrue(session.is_running())
+            self.assertFalse(session.ready)
+            remote.return_value = "Claude Code · ❯"
+            self.assertEqual(bridge.ask(session, "hola", threading.Event()),
+                             (Reply("Hola"), False))
+            send.assert_called_once_with(session, "hola")
+
+    @patch("vectoria.providers.terminal_bridge._kitty_remote")
+    def test_codex_and_antigravity_dialogs_block_pasting(self, remote):
+        cases = (
+            ("codex", "Folder access\nTrust this folder?\n› 1. Trust and continue",
+             "confirmar la confianza"),
+            ("agy", "Trust this folder?\nYes, I trust this folder", "confirmar la confianza"),
+            ("agy", "Welcome to the Antigravity CLI. You are currently\nnot signed in.\n"
+                    "Select login method:\n > 1. Google OAuth", "iniciar sesión"),
+        )
+        bridge = TerminalBridge()
+        for profile, screen, error in cases:
+            with self.subTest(profile=profile):
+                remote.return_value = screen
+                session = BridgeSession(profile, profile, "/x", fake_popen())
+                with patch.object(bridge, "send") as send:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        bridge.ask(session, "hola", threading.Event())
+                    send.assert_not_called()
+                    self.assertFalse(session.ready)
+
+    @patch("vectoria.providers.terminal_bridge._kitty_remote", return_value=None)
+    def test_startup_timeout_does_not_type_into_an_unready_terminal(self, _remote):
+        bridge = TerminalBridge(poll_interval=0.001, ready_timeout=0.01)
+        session = BridgeSession("creativo", "claude", "/x", fake_popen())
+        with patch.object(bridge, "send") as send:
+            with self.assertRaisesRegex(RuntimeError, "no quedó lista"):
+                bridge.ask(session, "hola", threading.Event())
+            send.assert_not_called()
+            self.assertFalse(session.ready)
 
     @patch("vectoria.providers.terminal_bridge.resolve_command", return_value=None)
     def test_ensure_open_rejects_missing_command(self, _resolve):

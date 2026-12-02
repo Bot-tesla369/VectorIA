@@ -130,8 +130,10 @@ class TargetBar(QFrame):
         a = self._agents.get(self.current_agent())
         self._loading = True
         self.provider.clear()
-        offered = self.registry.selectable()
         current = self.registry.get(a.provider) if a is not None else None
+        # El selector está oculto para agentes CLI. Consultar claves aquí abriría el llavero.
+        cli = current is not None and current.enabled and current.type == "cli"
+        offered = [current] if cli else self.registry.selectable()
         if current is not None and current not in offered:
             offered = [*offered, current]      # el que ya usa el agente siempre se muestra
         for cfg in offered:

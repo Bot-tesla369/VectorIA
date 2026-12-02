@@ -3,7 +3,8 @@
 Plataforma **local** de orquestación multiagente para **Linux** (Fedora, Debian/Ubuntu, Arch), **Windows 11** y **macOS**. Varios agentes de IA de distintos proveedores (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen…) trabajan como un equipo coordinado por un orquestador. Uso personal: no se publica ni se sincroniza con nada. Sin tarjeta gráfica no se usan modelos locales: cada agente es una API en la nube o una sesión CLI oficial (Claude Code, Codex o, más adelante, Gemini/Antigravity).
 
 > **Estado:** beta · agentes, APIs, MCP, plugins declarativos y clientes CLI.
-> Claude Code y Codex: integración probada con procesos simulados; piloto real pendiente.
+> Claude Code: sesiones Opus y Sonnet verificadas con kitty en KDE. Codex y Antigravity:
+> pruebas automatizadas y revisión de los avisos de arranque.
 
 ## Vista previa de la interfaz 🖥️
 
@@ -46,6 +47,9 @@ sesión por ti ni copia credenciales. La suscripción y sus límites dependen de
   aplican en el siguiente mensaje (si cambian, se abre una terminal nueva).
 - En el chat, escribe `/model` o `@chatgpt /model` para configurar el modelo en kitty. Completa
   allí el menú; no se espera una respuesta de IA por un comando de configuración.
+- Si el CLI pide confirmar la confianza en una carpeta o iniciar sesión, VectorIA conserva
+  abierta la terminal del agente y te avisa en el chat. Completa el aviso en kitty y reenvía
+  el mensaje.
 - El menú `/` sugiere comandos del proveedor activo. Claude ofrece `/model`, `/effort`,
   `/config`; Codex `/model`, `/permissions`, `/status`; Antigravity `/model`, `/settings`, `/usage`.
 - `//skill` y los accesos personales creados en Plugins funcionan con agentes CLI y API;
@@ -60,8 +64,8 @@ manual. Sin imagen de sandbox los comandos permanecen bloqueados. Cada proceso a
 historial de VectorIA, con límites de entrada/salida y tiempo; no tiene sesión CLI persistente.
 `Ctrl+.` detiene la espera de los agentes y tareas; las terminales nativas siguen abiertas.
 
-Las pruebas automáticas usan procesos falsos y Qt offscreen; el ciclo completo con cada CLI
-en KDE real sigue pendiente. Estado y tareas: [llm-wiki/ESTADO.md](llm-wiki/ESTADO.md).
+Las pruebas automáticas usan procesos falsos y Qt offscreen. El estado de las comprobaciones
+reales por proveedor está en [llm-wiki/ESTADO.md](llm-wiki/ESTADO.md).
 
 ## MCP
 

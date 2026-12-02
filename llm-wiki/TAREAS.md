@@ -1,6 +1,6 @@
 # Pendientes 📌
 
-Siguientes IDs: T-055, P-027, D-031. Ejecutar solo lo solicitado; no todo este listado.
+Siguientes IDs: T-056, P-027, D-031. Ejecutar solo lo solicitado; no todo este listado.
 
 ## T-054 · implementada · soporte multiplataforma (Debian, Arch, Windows 11 y macOS) 🌐
 Objetivo: hacer disponible VectorIA en Debian/Ubuntu, Arch Linux, Windows 11 y macOS

@@ -480,7 +480,12 @@ class ProvidersView(QWidget):
         split.addWidget(scroll)
         split.setStretchFactor(1, 1)
         lay.addWidget(split, 1)
-        self.refresh()
+        self._loaded = False
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._loaded:
+            self.refresh()
 
     def refresh(self, select: str | None = None) -> None:
         ok, msg = self.registry.secrets.available()
@@ -515,6 +520,7 @@ class ProvidersView(QWidget):
         item = self.list.currentItem()
         if item:
             self.detail.show_provider(item.data(Qt.ItemDataRole.UserRole))
+        self._loaded = True
 
     def _on_select(self, item: QListWidgetItem | None, _prev: Any) -> None:
         if item:

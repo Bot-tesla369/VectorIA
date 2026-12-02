@@ -2,12 +2,22 @@
 
 Aplicación local para agentes por API o CLI, MCP, plugins, skills y proyectos de carpetas
 (Linux: Fedora, Debian/Ubuntu, Arch; Windows 11; macOS).
-Sin modelos locales (D-029). Rama: `main`. Última intervención: Antigravity (T-054).
+Sin modelos locales (D-029). Rama: `main`. Última intervención: arranque de sesiones CLI (T-055).
 
 Lee este archivo y [REGLAS.md](REGLAS.md); busca solo tu tarea en [TAREAS.md](TAREAS.md).
 Para uso e instalación: [README](../README.md). Después, ve al código afectado.
 
-## Último resultado · 2026-12-01
+## Último resultado · 2026-12-02
+- T-055: el puente de kitty reconoce los diálogos de confianza e inicio de sesión y
+  conserva la terminal para resolverlos antes de reenviar. Las sesiones nuevas también
+  esperan a que el CLI esté listo. El chat CLI difiere la consulta de claves de API.
+  En kitty real se reprodujo el cierre de Claude y se verificaron dos sesiones separadas
+  de Opus 5.5 y Sonnet 5.5. En Flashpile se comprobó el encargo de Creativo a Programador
+  desde el chat. Se observó el aviso de confianza de Codex y el de ingreso de
+  Antigravity. El aviso de confianza de Antigravity se validó con texto de su CLI en pruebas.
+  Suite Qt offscreen: 328 pruebas superadas y una omitida.
+
+## Cambios anteriores · 2026-12-01
 - T-054: soporte multiplataforma para Debian, Arch, Windows 11 y macOS sin nuevas dependencias
   (`platform_utils.py`, `paths.py`, `selfcheck.py`, `config.py`, `security/{secrets,pathjail}.py`,
   `tools/{sandbox,git}.py`, `providers/{cli,cli_models,terminal_bridge,terminal_replies}.py`,
