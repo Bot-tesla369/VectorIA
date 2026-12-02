@@ -5,7 +5,7 @@ role: worker
 provider: openai
 model: ""   # elige un modelo en APIs → Cargar modelos
 max_tokens: 4000
-tools: [read_file, list_dir, write_file, submit_result, remember, recall, use_skill]
+tools: [read_file, list_dir, write_file, submit_result, remember, recall, use_skill, send_message]
 permissions: {network: false, write: worktree, commands: none, allowed_commands: []}
 budget_daily_usd: 0.2
 skills: []

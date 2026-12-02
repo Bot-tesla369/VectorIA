@@ -23,6 +23,7 @@ from .. import events as E
 from ..agents.base_prompt import wrap_untrusted
 from ..agents.definition import AgentDef
 from ..chat import BudgetExceeded, ChatService, ChatTarget
+from ..communication import Exchange, bind_communication
 from ..providers.base import ChatMessage, ProviderError
 from ..providers.registry import ConfigError
 from ..security.policy import PRIVATE, load_project_config
@@ -184,7 +185,6 @@ class Orchestrator:
             return True, "Pregunta mostrada al usuario. Termina tu turno y espera su respuesta."
 
         handlers = {"create_tasks": create_tasks, "ask_user": ask_user}
-        handlers.update(self._message_handler(agent.id, conversation_id, None, project_path))
         tools = list(dict.fromkeys([*agent.tools, *PLANNING_TOOLS]))
         if agent.role != "orchestrator":
             tools = [t for t in tools if t not in ("create_tasks", "update_task")]
@@ -200,21 +200,6 @@ class Orchestrator:
                                       ] if chain else []))
         target.sensitivity = self._sensitivity_floor(project_id)
         return target
-
-    def _message_handler(self, sender: str, conversation_id: int | None,
-                         task_id: int | None, project_path: str | None) -> dict[str, Any]:
-        def send_message(args: dict[str, Any]) -> tuple[bool, str]:
-            to = str(args.get("to", "")).lstrip("@").strip()
-            text = str(args.get("text", "")).strip()
-            if self.agent(to, project_path) is None:
-                return False, f"No existe el agente «{to}»."
-            if conversation_id is not None:
-                self.store.add_message(conversation_id, "agent", text, agent_id=sender,
-                                       meta={"to": to, "coordination": True, "task_id": task_id})
-            self.bus.emit(E.AGENT_MESSAGE, agent_id=sender, task_id=task_id, kind="coordination",
-                          to=to, text=text, request_id=f"msg-{uuid.uuid4().hex[:6]}")
-            return True, f"Mensaje entregado a @{to}."
-        return {"send_message": send_message}
 
     def _inbox(self, agent_id: str, conversation_id: int | None) -> str:
         if conversation_id is None:
@@ -400,8 +385,6 @@ class Orchestrator:
                 terminal: tuple[str, ...], workspace: Workspace | None = None) -> ChatTarget:
         agent = self._maybe_demo(agent, self.is_demo(task.plan_id))
         project = self._project_path(task)
-        handlers = {**handlers, **self._message_handler(agent.id, task.conversation_id, task.id,
-                                                        project)}
         if workspace is not None:
             handlers = {**workspace.handlers(agent.tools), **handlers}
         target = self.chat.target_for(agent, self._project_path(task), handlers, terminal)
@@ -411,9 +394,14 @@ class Orchestrator:
     def _run_agent(self, target: ChatTarget, prompt: str, task: Task, cancel: threading.Event,
                    kind: str) -> tuple[str, tuple[str, dict[str, Any]] | None]:
         self.chat.preflight(target)
+        if task.conversation_id is not None:
+            exchange = Exchange(max(0, min(16, int(self.settings.get(
+                "communication.max_exchanges", 4)))))
+            target = bind_communication(self.chat, target, task.conversation_id, cancel,
+                                        exchange, (target.agent_id,))
         built = self.chat.context.build(target.executor.agent, target.executor.memory,  # type: ignore[union-attr]
                                         [ChatMessage("user", prompt)], target.project_path,
-                                        ["## Plan actual\n" + wrap_untrusted(
+                                        [*target.extra_context, "## Plan actual\n" + wrap_untrusted(
                                             self.board.summary(task.plan_id or ""), "plan")],
                                         target.executor.skills)  # type: ignore[union-attr]
         timeout = float(self.settings.get("limits.task_timeout_s", 1800))

@@ -14,6 +14,7 @@ import subprocess
 from dataclasses import dataclass, field
 
 from ..providers.cli import resolve_command
+from ..providers.cli import native_flags as _native_flags
 from ..tools.sandbox import _kill_group
 
 # (id, etiqueta, ejecutable resuelto por ``resolve_command``)
@@ -22,6 +23,16 @@ PROFILES: list[tuple[str, str, str]] = [
     ("codex", "Codex", "codex"),
     ("antigravity", "Gemini · Antigravity", "agy"),
 ]
+# Perfil de terminal → id de proveedor CLI en providers/registry.py, para encontrar el
+# agente de Agentes del que tomar modelo y esfuerzo.
+PROVIDER_BY_PROFILE = {"claude": "claude-cli", "codex": "codex-cli", "antigravity": "gemini-cli"}
+# Aquí el perfil es el id de fila de Consola («antigravity»); ``native_flags`` de
+# providers/cli.py habla en el vocabulario de ``CliProvider.profile`` («agy»).
+_CLI_PROFILE = {"claude": "claude", "codex": "codex", "antigravity": "agy"}
+
+
+def native_flags(profile: str, model: str = "", effort: str = "") -> list[str]:
+    return _native_flags(_CLI_PROFILE.get(profile, profile), model, effort)
 
 
 @dataclass
@@ -52,7 +63,8 @@ class KittyTerminalManager:
     def command_available(command: str) -> bool:
         return resolve_command(command) is not None
 
-    def open(self, profile: str, command: str, label: str, cwd: str | None = None) -> TerminalHandle:
+    def open(self, profile: str, command: str, label: str, cwd: str | None = None,
+             model: str = "", effort: str = "") -> TerminalHandle:
         exe = resolve_command(command)
         if not exe:
             raise RuntimeError(f"No se encontró el ejecutable de {label} en el PATH.")
@@ -62,7 +74,9 @@ class KittyTerminalManager:
         self._counters[profile] = index
         title = f"VectorIA · {label} #{index}"
         directory = cwd if cwd and os.path.isdir(cwd) else os.path.expanduser("~")
-        process = subprocess.Popen(["kitty", "--title", title, "--", exe],
+        # Minimizada por defecto: no debe robarle espacio de pantalla a Daniel al abrirse.
+        process = subprocess.Popen(["kitty", "--start-as=minimized", "--title", title, "--", exe,
+                                    *native_flags(profile, model, effort)],
                                    cwd=directory, start_new_session=True)
         handle = TerminalHandle(profile, title, process)
         self.handles.append(handle)

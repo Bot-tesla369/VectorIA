@@ -15,6 +15,7 @@ from typing import Any, Iterable
 
 from . import paths
 from .security.redact import redact
+from .providers.registry import CLI_IDS
 
 log = logging.getLogger("vectoria.store")
 
@@ -306,7 +307,8 @@ class Store:
         return int(cur.lastrowid)
 
     # El proveedor de prueba no factura: sus llamadas sin tarifa no son un hueco.
-    _UNPRICED = "cost_usd IS NULL AND provider != 'mock'"
+    API_USAGE = "provider NOT IN (" + ", ".join(repr(name) for name in CLI_IDS) + ")"
+    _UNPRICED = f"cost_usd IS NULL AND provider != 'mock' AND {API_USAGE}"
 
     def _usage_since(self, select: str, since_ts: float, agent_id: str | None,
                      provider: str | None, extra: str = "1") -> float:
@@ -329,10 +331,28 @@ class Store:
                    provider: str | None = None) -> float:
         """Suma de lo valorado. Ver ``unpriced_today`` para saber si es un mínimo."""
         return float(self._usage_since("COALESCE(SUM(cost_usd), 0)", since_ts, agent_id,
-                                       provider))
+                                       provider, self.API_USAGE))
 
     def cost_today(self, **kw: Any) -> float:
         return self.cost_since(self.midnight(), **kw)
+
+    def cli_usage_today(self) -> list[sqlite3.Row]:
+        """Turnos CLI por proveedor, con métricas nativas y llamadas aisladas."""
+        since = self.midnight()
+        return self.query(
+            "WITH cli AS ("
+            "SELECT json_extract(meta_json, '$.provider') AS provider,"
+            " json_extract(meta_json, '$.usage.input_tokens') AS i,"
+            " json_extract(meta_json, '$.usage.output_tokens') AS o,"
+            " json_extract(meta_json, '$.usage.cache_read_tokens') AS cached"
+            " FROM messages WHERE created_at >= ? AND json_valid(meta_json)"
+            " AND json_extract(meta_json, '$.terminal_bridge') = 1"
+            " UNION ALL"
+            " SELECT provider, input_tokens, output_tokens, NULL FROM usage"
+            f" WHERE created_at >= ? AND NOT ({self.API_USAGE})"
+            ") SELECT provider, SUM(i) AS i, SUM(o) AS o, SUM(cached) AS cached,"
+            " COUNT(*) - COUNT(i) AS missing FROM cli GROUP BY provider ORDER BY provider",
+            (since, since))
 
     def unpriced_today(self, agent_id: str | None = None, provider: str | None = None) -> int:
         """Llamadas de hoy sin tarifa, que ningún total ni presupuesto en USD incluye."""

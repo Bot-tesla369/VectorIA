@@ -9,53 +9,40 @@ sesión CLI oficial (Claude Code, Codex o, más adelante, Gemini/Antigravity).
 > **Estado:** beta · agentes, APIs, MCP, plugins declarativos y clientes CLI.
 > Claude Code y Codex: integración probada con procesos simulados; piloto real pendiente.
 
-## Claude Code, Codex y Gemini (Antigravity) por terminal 🛠️
+## Agentes CLI y API 🛠️
 
-Al reiniciar VectorIA se añaden `@claude` y `@chatgpt` sin sobrescribir agentes existentes.
-Los programas oficiales deben estar en `PATH` y tener sesión iniciada manualmente con tu plan.
-La comprobación local del 2026-11-26 encontró Claude Code 2.1.332 con Claude Pro y
-Codex 0.171.0-alpha.13.2 con sesión ChatGPT; no demuestra una respuesta real desde VectorIA.
-En **APIs**, `claude-cli`, `codex-cli` y `gemini-cli` usan el modelo `default` y no necesitan
-claves. **Probar conexión** solo detecta el ejecutable; cada envío comprueba además el tipo de
-sesión. `gemini-cli` (Antigravity, `agy`) ya se puede elegir y configurar (modelo y esfuerzo)
-en **Agentes**, pero el chat lo rechaza todavía: falta confirmar que sus herramientas nativas
-se puedan desactivar en modo no interactivo (ver «G1» en
-[`llm-wiki/TAREAS.md`](llm-wiki/TAREAS.md)). Mientras tanto, úsalo con su terminal
-nativa en kitty desde **Consola**.
+**Agentes** es un almacén con secciones **CLI** y **APIs**. Puedes crear perfiles de ambos tipos,
+duplicarlos sin copiar memoria, elegir sus plugins y en qué proyectos aparecen.
+Los perfiles API conservan selección de proveedor/modelo, herramientas y permisos.
 
-1. Pulsa **Hay cambios · Reiniciar** (`Ctrl+Shift+R`) o vuelve a abrir VectorIA.
-2. Abre tu carpeta y escribe `@claude explica este proyecto` o `@chatgpt explica este proyecto`.
-3. Mira los eventos en **Consola** (`Ctrl+4`); filtra por agente. `Ctrl+.` detiene los procesos.
-4. Para colaborar: `/cadena @claude @chatgpt crea un archivo de ejemplo y comprueba su contenido`.
-   También se reconoce `@claude crea un plan y valida lo que ejecute @chatgpt …`.
-5. En **Aprobaciones → Ver**, revisa el plan y sus criterios y apruébalo. Codex escribe en un
-   worktree, Claude revisa el diff y puede pedir cambios. Tras dos revisiones sin aprobar se
-   escala a Daniel. En **Tareas**, revisa el diff y pulsa **Integrar** para hacer el merge local.
+Los perfiles CLI del chat 1:1 abren una sesión nativa de **Claude Code**, **Codex** o
+**Gemini/Antigravity (`agy`)** en kitty. Usan la sesión y las herramientas del cliente oficial:
+pueden realizar acciones reales en el equipo, fuera del sandbox y las aprobaciones de VectorIA
+(D-030). Los ejecutables y el inicio de sesión deben estar disponibles; VectorIA no inicia
+sesión por ti ni copia credenciales. La suscripción y sus límites dependen del proveedor.
 
-La cadena requiere un repo Git con un commit y los dos agentes con sus proveedores CLI.
-Las herramientas pasan por los permisos de VectorIA: chat de solo lectura, escrituras en el
-worktree y comandos en Podman. Sin imagen de sandbox puedes conversar y editar mediante
-herramientas, pero los comandos y las pruebas en contenedor quedan bloqueados. No se integra
-nada automáticamente. La oficina utiliza los eventos del mismo flujo.
+- Las instrucciones del `AGENT.md`, la memoria y las skills del agente se envían con el primer
+  mensaje de cada conversación, y de nuevo solo si cambian o tras `/clear`.
+- En el perfil CLI, **Modelo** y **Esfuerzo** se eligen de las listas de cada cliente y se
+  aplican en el siguiente mensaje (si cambian, se abre una terminal nueva).
+- En el chat, escribe `/model` o `@chatgpt /model` para configurar el modelo en kitty. Completa
+  allí el menú; no se espera una respuesta de IA por un comando de configuración.
+- El menú `/` sugiere comandos del proveedor activo. Claude ofrece `/model`, `/effort`,
+  `/config`; Codex `/model`, `/permissions`, `/status`; Antigravity `/model`, `/settings`, `/usage`.
+- `//skill` y los accesos personales creados en Plugins funcionan con agentes CLI y API;
+  `@agente //skill petición` permite elegir el destinatario. Se carga solo la skill solicitada.
+- Los ajustes nativos se completan en el CLI. VectorIA no afirma conocer el modelo elegido
+  en un menú ni sincroniza ese cambio con el campo de modelo de su perfil guardado.
 
-El proceso CLI se inicia en una carpeta temporal vacía, con herramientas nativas, hooks,
-plugins y MCP desactivados; recibe el contexto y pide herramientas a `AgentRuntime` mediante
-líneas JSON. La conversación continúa con el historial de VectorIA, sin `--resume` ni sesiones
-CLI persistentes. Esto vuelve a enviar contexto y consume cuota del plan. Se excluyen las
-claves API heredadas y se rechaza una sesión autenticada por API. No hay fallback automático
-tras un error CLI. Los límites del plan y la facturación de la cuenta siguen dependiendo del
-proveedor; VectorIA muestra el coste como **sin precio**, no como gratis.
+El **orquestador** y `/cadena @claude @chatgpt petición` conservan el protocolo CLI aislado
+(D-028): herramientas nativas desactivadas, acciones mediante `AgentRuntime`, comandos en
+Podman y escritura en worktree. El plan requiere aprobación; la integración es un merge local
+manual. Sin imagen de sandbox los comandos permanecen bloqueados. Cada proceso aislado usa
+historial de VectorIA, con límites de entrada/salida y tiempo; no tiene sesión CLI persistente.
+`Ctrl+.` detiene la espera de los agentes y tareas; las terminales nativas siguen abiertas.
 
-Límites por llamada: 300 s predeterminados (configurable entre 1 y 1800 en `providers.yaml`),
-2 MiB de entrada y 1 MiB de salida total; al excederlos se detiene. `max_tokens` del agente no
-fija el límite nativo del CLI. Consola conserva como máximo 1000 líneas en memoria, con
-secretos redactados; los eventos `cli.output` no se guardan en SQLite. Las respuestas y la
-auditoría habitual de herramientas sí siguen el almacenamiento normal de VectorIA.
-
-**Pendiente indispensable para darlo por validado:** una pregunta breve a cada CLI desde
-VectorIA y una cadena en un repo desechable, probando también `Ctrl+.` en KDE. Las pruebas
-simuladas y la interfaz offscreen han pasado; no sustituyen este piloto. Detalles en
-[`llm-wiki/ESTADO.md`](llm-wiki/ESTADO.md).
+Las pruebas automáticas usan procesos falsos y Qt offscreen; el ciclo completo con cada CLI
+en KDE real sigue pendiente. Estado y tareas: [llm-wiki/ESTADO.md](llm-wiki/ESTADO.md).
 
 ## MCP
 
@@ -116,12 +103,12 @@ Las carpetas se crean con permisos `0700` y la base de datos con `0600`.
 | Kimi (Moonshot) | compatible OpenAI | `https://api.moonshot.ai/v1` | CN |
 | GLM (Z.ai) | compatible OpenAI | `https://api.z.ai/api/paas/v4` | CN |
 | Qwen (Model Studio) | compatible OpenAI | `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` | CN |
-| OpenRouter | compatible OpenAI | `https://openrouter.ai/api/v1` | US |
 
-- Los modelos se listan con **Cargar modelos**; los sugeridos y los precios son orientativos:
-  verifícalos. Sin precio, el coste se muestra como «sin precio».
+- El modelo de cada agente se elige de una lista: se pide al proveedor al abrir el agente si
+  hay clave guardada (o con **Cargar modelos**). Sugeridos y precios son orientativos. Sin
+  precio, el coste se muestra como «sin precio».
 - **Qwen** lista sus modelos en `/api/v1/models` del mismo host de la URL base
-  (`models_api: dashscope`). Si un proveedor no ofrece listado, escribe el modelo a mano.
+  (`models_api: dashscope`). Solo se escribe el modelo si el proveedor no ofrece ninguno.
 - **Kimi**: entre herramientas se le devuelve su `reasoning_content`
   (`replay_reasoning: true`), solo a él y sin guardarlo. Entre mensajes distintos del chat
   aún no se reenvía.
@@ -148,7 +135,8 @@ y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas,
 
 - Cada agente es `~/.config/vectoria/agents/<id>/AGENT.md` (frontmatter YAML + instrucciones).
   En el primer arranque se instalan seis plantillas: asistente, orquestador, programador,
-  revisor, investigador y redactor. Un proyecto puede sobrescribirlas en `.vectoria/agents/`.
+  revisor, investigador y redactor. Puedes eliminar cualquiera (va a la papelera y no vuelve).
+  Un proyecto puede sobrescribirlas en `.vectoria/agents/`.
 - Edítalos en **Agentes** (pestañas *Formulario*, *Markdown* y *Memoria*). La validación es
   estricta: herramientas desconocidas o permisos incoherentes bloquean el guardado.
 - Escribe `@id mensaje` para hablar con un agente concreto; sin `@` va al agente activo
@@ -157,11 +145,8 @@ y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas,
   `remember` y `recall`; al contexto solo entra el índice.
 - Cada tarea usa los agentes, la memoria y las skills de **su** proyecto, aunque cambies
   de proyecto mientras se ejecuta.
-- **Activos por proyecto**: en **Agentes**, la casilla de cada fila lo activa o desactiva en
-  el proyecto abierto (se guarda en `.vectoria/agents_scope.json`). Un agente desactivado no
-  aparece en el chat, la oficina ni el equipo de ese proyecto, para no tener a todos
-  respondiendo (y gastando) con varios proyectos abiertos a la vez. Sin proyecto abierto, o
-  si nunca tocaste la casilla, todos están activos.
+- **Proyectos**: en el perfil de cada agente, marca dónde aparece y pulsa **Guardar** (se
+  guarda en `.vectoria/agents_scope.json` de cada proyecto). Por defecto aparece en todos.
 - **Skills**: `skills/<nombre>/SKILL.md` (formato Claude Code). Solo texto; el agente ve el
   catálogo y carga el cuerpo con `use_skill`.
 - **Herramientas**: en el chat 1:1, con un proyecto abierto, un agente puede leer
@@ -171,6 +156,51 @@ y `~/.local/state/vectoria` (ajustes, base de datos y logs). Solo imprime rutas,
   el proveedor falla por clave, límite, saldo, modelo, servidor, red o tiempo antes de
   responder, se prueba el siguiente. Cada reserva respeta la política de datos y el
   presupuesto, y el chat avisa del cambio.
+
+## Comunicación entre agentes 📨
+
+Los agentes nuevos del editor y las plantillas iniciales llevan `send_message` activado
+(en los perfiles CLI se controla con «Permitir comunicación con otros agentes»).
+En los perfiles existentes se respeta la selección que ya guardaste.
+VectorIA actúa como servidor central: el envío, las entregas y cualquier revisión se muestran
+en el orden en que ocurrieron.
+
+- **Agentes API (`send_message` / `delegate_task`)**: «`@asistente` pregúntale a Prueba1 cuánto
+  es 2+2 y confirma si es correcto» usa `send_message` (normalmente 3 llamadas: envío,
+  respuesta y revisión). El destinatario solo recibe el encargo y hasta seis intervenciones
+  previas entre ambos. `delegate_task` entrega la respuesta del destinatario y cierra el turno
+  del remitente. En el chat 1:1 también pueden consultar a agentes de Terminal.
+- **Agentes de Terminal (`<vectoria_send>` / `<vectoria_delegate>`)**: cada agente CLI
+  mantiene su propia sesión independiente en kitty. Cuando un agente de Terminal emite
+  bloques `<vectoria_send to="id">...</vectoria_send>`, VectorIA los reenvía a las sesiones
+  de los destinatarios (en paralelo si son agentes distintos) y devuelve sus respuestas reales
+  al remitente como contexto en su misma terminal. `<vectoria_delegate to="id">` delega la
+  entrega final y cierra su turno. También funciona entre terminales y APIs en el chat 1:1.
+
+Las consultas API entre herramientas son secuenciales; para dividir tareas de trabajo **en
+paralelo** con worktree y revisión automática usa el Orquestador o múltiples
+`<vectoria_send>` en Terminal. En tareas del Orquestador y `/cadena` los destinatarios siguen
+limitados a agentes API por aislamiento (D-028). Se respetan proyecto, agentes desactivados,
+política regional y presupuesto.
+
+`communication.max_exchanges` en `settings.yaml`: 4 consultas por petición de chat o ejecución
+de un trabajador, con máximo de 16. Cada consulta incluye petición y respuesta. Se bloquean
+ciclos hacia agentes que ya esperan respuesta; `Ctrl+.` cancela toda la cadena. El tiempo total
+comparte `limits.task_timeout_s`. Un fallo no se anuncia como entrega exitosa.
+
+## Consumo de API y CLI 📊
+
+La barra superior separa **API** (USD de hoy según las tarifas configuradas) de **CLI**
+(tokens de entrada y salida registrados hoy). Pasa el puntero por encima o escribe
+`/coste` para ver el desglose. En el chat Terminal, el pie de cada respuesta muestra
+el consumo del turno y, si se informa, qué parte de la entrada se leyó de caché.
+
+VectorIA obtiene los contadores de los registros locales de Claude Code, Codex y
+Antigravity. Solo cuenta los turnos que registra, con las métricas que facilita cada CLI.
+Los mensajes sin contadores indican «tokens no disponibles». La entrada ya incluye la
+caché; el desglose no se suma otra vez al total. El indicador no mide la cuota restante
+de una suscripción ni incluye las sesiones abiertas por fuera del chat, por ejemplo en
+kitty o mediante la Consola. No se importan sesiones anteriores.
 
 ## Orquestación (Fase 3)
 
@@ -276,21 +306,28 @@ templates/  sandbox/  tests/  docs/adr/
 
 ## Plugins y skills desde GitHub o una carpeta 🧩
 
-En **Plugins**, pega `https://github.com/dueño/repo.git` (también `dueño/repo`) y pulsa
-**Vincular GitHub**, o usa **Elegir carpeta…** para una descarga local. Se descubre el catálogo
-y se marcan las skills; revisa y pulsa **Instalar selección**. «Compartir skills con los agentes
-de VectorIA» viene marcado: los agentes con `use_skill` reciben su nombre y descripción y
-cargan instrucciones y referencias bajo demanda, sin editar sus archivos `AGENT.md`.
+En **Plugins**, la biblioteca muestra cada paquete en su propia carpeta, sus skills y su origen.
+Usa **Abrir carpeta**, doble clic en una skill para insertar `//nombre`, o **Crear acceso //…**
+para darle un alias personal como `//creador-plugin`.
+
+Para añadir un origen, pega `https://github.com/dueño/repo.git` (también `dueño/repo`) y pulsa
+**Vincular**, o usa **Carpeta…** para una descarga local. Se descubre el catálogo
+y se marcan las skills; revisa y pulsa **Instalar selección**. En **Agentes → Plugins** eliges cuáles usa
+cada agente; hasta que guardes esa elección, recibe los compartidos por defecto. Reciben el
+nombre y la descripción de cada skill y cargan su contenido bajo demanda.
 Los agentes Terminal del chat reciben el catálogo con rutas para leerlas mediante su CLI.
 Esto no instala plugins en la configuración personal de Claude Code, Codex ni Gemini.
+**ZIP…** permite importar una descarga local. **Exportar ZIP…** guarda los recursos de texto
+registrados del paquete seleccionado; no exporta scripts ni binarios omitidos. Se rechazan
+ZIP con rutas que escapen, enlaces, entradas duplicadas o tamaño excesivo.
 
-Selecciona una instalación y pulsa **↻ Actualizar selección**, o **↻ Actualizar todos**.
+Selecciona una instalación y pulsa **↻ Actualizar origen**, o **↻ Actualizar todos**.
 VectorIA vuelve a descargar el origen o relee la carpeta local, conserva la selección inicial
 y la rama/subcarpeta y muestra el commit instalado. Si modificaste un archivo propio o el MCP,
 se detiene para preservar tu edición. Un error de descarga o validación conserva la instalación;
 un error de escritura intenta restaurar sus archivos anteriores. Las actualizaciones de distintos
 plugins son independientes. No hay actualización periódica ni se añaden componentes nuevos a
-una selección ya instalada. **Quitar selección…** mueve sus archivos a la papelera de plugins.
+una selección ya instalada. **Quitar origen…** mueve sus archivos a la papelera de plugins.
 
 Se leen `.agents/plugins/marketplace.json` (Codex/ChatGPT) y `.claude-plugin/marketplace.json`,
 con fuentes locales `./ruta` o `{ "source": "local", "path": "./ruta" }`, así como carpetas con

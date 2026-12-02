@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QPlainTextEdit, QP
                              QWidget)
 
 from .common import button, icon
+from ...providers.native_commands import commands_for
 
 SLASH_COMMANDS = {
     "/cadena": "Claude planifica → Codex implementa → Claude revisa (requiere aprobación)",
@@ -14,7 +15,7 @@ SLASH_COMMANDS = {
     "/plan": "Muestra el plan actual del orquestador",
     "/detener": "Detiene a todos los agentes",
     "/equipo": "Muestra el estado del equipo",
-    "/coste": "Muestra el coste de hoy",
+    "/coste": "Muestra el gasto API y los tokens CLI de hoy",
     "/modelo": "Ver o cambiar el modelo: /modelo @claude opus",
     "/esfuerzo": "Nivel de razonamiento (Claude Code, Codex, Anthropic): /esfuerzo @chatgpt high",
     "/limpiar": "Limpia la vista del chat",
@@ -30,13 +31,16 @@ class Composer(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("Composer")
-        self.setPlaceholderText("Escribe…  @agente * /comando   (Enter envía · Shift+Enter nueva línea)")
+        self.setPlaceholderText("Escribe…  @agente · //skill · /comando   (Enter envía · Shift+Enter nueva línea)")
         self.setTabChangesFocus(True)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.document().contentsChanged.connect(self._fit_height)
         self._fit_height()
         # Autocompletado de @agentes y /comandos.
         self._agents: list[str] = []
+        self._skills: list[str] = []
+        self._provider = ""
+        self._providers: dict[str, str] = {}
         self._model = QStringListModel(self)
         self.completer = QCompleter(self._model, self)
         self.completer.setWidget(self)
@@ -47,12 +51,16 @@ class Composer(QPlainTextEdit):
     def set_agents(self, agent_ids: list[str]) -> None:
         self._agents = list(agent_ids)
 
+    def set_context(self, provider: str, skills: list[str], providers: dict[str, str]):
+        self._provider, self._skills, self._providers = provider, skills, providers
+
     def _current_word(self) -> str:
         tc = self.textCursor()
         text = tc.block().text()[:tc.positionInBlock()]
         return text.split()[-1] if text and not text[-1].isspace() else ""
 
     def _insert_completion(self, completion: str) -> None:
+        completion = completion.split(" · ", 1)[0]
         word = self._current_word()
         tc = self.textCursor()
         tc.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, len(word))
@@ -63,8 +71,14 @@ class Composer(QPlainTextEdit):
         word = self._current_word()
         if word.startswith("@"):
             items = [f"@{a}" for a in self._agents]
-        elif word.startswith("/") and word == self.toPlainText().strip():
-            items = list(SLASH_COMMANDS)
+        elif word.startswith('//'):
+            items = ['//' + name for name in self._skills]
+        elif word.startswith('/'):
+            parts = self.toPlainText().strip().split()
+            mention = parts[0][1:] if parts and parts[0].startswith('@') else ''
+            provider = self._providers.get(mention, self._provider)
+            commands = {**SLASH_COMMANDS, **commands_for(provider)}
+            items = [f'{name} · {description}' for name, description in commands.items()]
         else:
             self.completer.popup().hide()
             return
@@ -75,7 +89,7 @@ class Composer(QPlainTextEdit):
             self.completer.popup().hide()
             return
         rect = self.cursorRect()
-        rect.setWidth(220)
+        rect.setWidth(min(650, max(320, self.width())))
         self.completer.complete(rect)
 
     def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802 (API de Qt)

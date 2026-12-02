@@ -26,6 +26,11 @@ TOOL_PREFIX = "VECTORIA_TOOL "
 MAX_INPUT = 2 * 1024 * 1024
 MAX_LINE = 1024 * 1024
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CODEX_EFFORTS = (*EFFORTS, "ultra")
+
+
+def efforts_for(provider: str) -> tuple[str, ...]:
+    return CODEX_EFFORTS if provider == "codex-cli" else EFFORTS
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$")
 CLAUDE_MODELS = ["default", "fable", "opus", "sonnet", "haiku"]
 GEMINI_MODELS = ["default"]
@@ -52,18 +57,55 @@ def resolve_command(profile: str) -> str | None:
     return None
 
 
-def codex_models() -> list[str]:
-    """Modelos visibles según la caché pública de Codex; nunca se abre auth.json."""
+def codex_catalog() -> list[tuple[str, str, tuple[str, ...]]]:
+    """(id, nombre, esfuerzos) según la caché pública de Codex; nunca se abre auth.json."""
     home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
     try:
         with open(os.path.join(home, "models_cache.json"), encoding="utf-8") as f:
             data = json.load(f)
         items = sorted(data.get("models", []), key=lambda m: m.get("priority", 99))
-        names = [m["slug"] for m in items if isinstance(m, dict) and m.get("visibility") == "list"
-                 and isinstance(m.get("slug"), str) and MODEL_RE.match(m["slug"])]
+        found = []
+        for m in items:
+            if not (isinstance(m, dict) and m.get("visibility") == "list"
+                    and isinstance(m.get("slug"), str) and MODEL_RE.match(m["slug"])):
+                continue
+            levels = tuple(r.get("effort") for r in m.get("supported_reasoning_levels") or []
+                           if isinstance(r, dict) and r.get("effort") in CODEX_EFFORTS)
+            found.append((m["slug"], str(m.get("display_name") or m["slug"]), levels or EFFORTS))
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
-        names = []
-    return ["default", *names[:20]]
+        found = []
+    return found[:20]
+
+
+def codex_models() -> list[str]:
+    return ["default", *(slug for slug, _name, _efforts in codex_catalog())]
+
+
+def native_flags(profile: str, model: str = "", effort: str = "") -> list[str]:
+    """Banderas para que una sesión interactiva adopte el modelo/esfuerzo de un agente.
+
+    Mismas banderas que ``CliProvider.argv`` para Claude Code y Codex, sin las
+    restricciones del modo sin cabecera (aquí el CLI es el real, con sus herramientas
+    nativas intactas). Las usan Consola (terminales K0, ``ui/terminal_launcher.py``) y el
+    puente de chat (K2, ``terminal_bridge.py``). En ``agy`` (Gemini/Antigravity) el esfuerzo
+    forma parte del nombre del modelo (``cli_models.agy_flags``).
+    """
+    model = model if model and model != "default" else ""
+    args: list[str] = []
+    if profile == "claude":
+        if model:
+            args += ["--model", model]
+        if effort:
+            args += ["--effort", effort]
+    elif profile == "codex":
+        if model:
+            args += ["--model", model]
+        if effort:
+            args += ["-c", f'model_reasoning_effort="{effort}"']
+    elif profile == "agy":
+        from .cli_models import agy_flags
+        args += agy_flags(model, effort)
+    return args
 
 
 def known_models(pid: str) -> list[str]:
@@ -130,7 +172,7 @@ class CliProvider(Provider):
     def argv(self, model: str, effort: str | None = None) -> list[str]:
         if model and model != "default" and not MODEL_RE.match(model):
             raise ProviderError("bad_request", f"Nombre de modelo CLI no válido: {model[:40]}")
-        if effort and effort not in EFFORTS:
+        if effort and effort not in efforts_for(self.id):
             raise ProviderError("bad_request", f"Esfuerzo no válido: {effort[:20]}")
         if self.profile == "claude":
             args = [*self.command, "-p", "--output-format", "stream-json", "--verbose",

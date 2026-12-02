@@ -120,7 +120,7 @@ class ToolExecutor:
         return True, wrap_untrusted(f"{fact.title}\n\n{fact.body}", f"memoria:{name}")
 
     def _use_skill(self, name: str, path: str = "", query: str = "") -> tuple[bool, str]:
-        if name not in self.skills.allowed_names(self.agent.skills):
+        if name not in self.skills.allowed_names(self.agent.skills, self.agent.plugins):
             return False, f"La skill «{name}» no está en tu catálogo."
         skill = self.skills.get(name)
         if skill is None:

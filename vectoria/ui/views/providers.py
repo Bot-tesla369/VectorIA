@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, Q
                              QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QScrollArea,
                              QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ...providers import api_models
 from ...providers.base import REGIONS, ModelInfo
 from ...providers.pricing import format_total, unpriced_note
 from ...providers.registry import ConfigError, ProviderConfig, ProviderRegistry
@@ -26,9 +27,7 @@ log = logging.getLogger("vectoria.ui.providers")
 HELP = (
     "**Claves:** se guardan solo en el llavero del sistema (KWallet) y aquí se ven enmascaradas. "
     "**Región:** los proveedores **CN** procesan los datos en China; un proyecto *privado* nunca "
-    "les envía contexto. **OpenRouter** es la vía recomendada para usar modelos chinos de pesos "
-    "abiertos (DeepSeek, Kimi, GLM, Qwen) servidos desde fuera de China: añade en su "
-    "`extra_body.provider.ignore` los proveedores que quieras evitar.")
+    "les envía contexto.")
 
 
 def _region_badge(region: str) -> str:
@@ -48,7 +47,7 @@ class CustomProviderDialog(QDialog):
         self.url = QLineEdit()
         self.url.setPlaceholderText("https://…/v1  (compatible con OpenAI)")
         self.region = QComboBox()
-        self.region.addItems(REGIONS)
+        self.region.addItems([r for r in REGIONS if r != "LOCAL"])
         self.needs_key = QCheckBox("Necesita clave de API")
         self.needs_key.setChecked(True)
         form.addRow("Id", self.pid)
@@ -128,7 +127,7 @@ class ProviderDetail(QWidget):
         self.base_url = QLineEdit()
         cl.addRow("URL base", self.base_url)
         self.region = QComboBox()
-        self.region.addItems(REGIONS)
+        self.region.addItems([r for r in REGIONS if r != "LOCAL"])
         cl.addRow("Región", self.region)
         mrow = QHBoxLayout()
         self.default_model = QComboBox()
@@ -393,14 +392,16 @@ class ProviderDetail(QWidget):
             return
         self.load_models.setEnabled(False)
         current = self.default_model.currentText()
+        pid = self.cfg.id if self.cfg else ""
 
         def done(models: list[ModelInfo]) -> None:
             self.load_models.setEnabled(True)
             self.models = models
+            api_models.remember(pid, [m.id for m in models])
             self.default_model.clear()
             self.default_model.addItems([m.id for m in models])
             self.default_model.setCurrentText(current)
-            # Rellenar precios conocidos del listado (p. ej. OpenRouter) sin pisar los existentes.
+            # Rellenar precios conocidos del listado sin pisar los existentes.
             have = {self.prices.item(r, 0).text() for r in range(self.prices.rowCount())
                     if self.prices.item(r, 0)}
             added = 0
@@ -493,7 +494,7 @@ class ProvidersView(QWidget):
                              if self.list.currentItem() else None)
         self.list.blockSignals(True)
         self.list.clear()
-        for cfg in self.registry.all():
+        for cfg in self.registry.selectable():
             has = self.registry.has_key(cfg.id)
             color = (T.DIM if not cfg.enabled else (T.ACCENT if has else T.BORDER2))
             item = QListWidgetItem(f"{cfg.name}   {cfg.region}")

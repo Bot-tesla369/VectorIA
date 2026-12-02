@@ -13,6 +13,7 @@
   sin herramientas nativas ni configuración ejecutable heredada; sin fallback automático a API.
 - Excepción D-030 autorizada: chat 1:1 Terminal y Consola usan CLI nativo en kitty;
   sus acciones son reales y quedan fuera del sandbox. No extender esta excepción a la cadena.
+  El puente solo lee el registro de sesión local del CLI y reenvía la respuesta final.
 - MCP corre en el equipo: activación manual y permiso por herramienta (D-025).
 - Plugins solo declarativos; no ejecutar código importado. Externos con `wrap_untrusted`.
 - Sin gasto, instalación ni cambios sensibles ajenos a lo solicitado.

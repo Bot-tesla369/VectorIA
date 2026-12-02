@@ -12,6 +12,8 @@ import tempfile
 import time
 import threading
 import uuid
+import zipfile
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -114,6 +116,55 @@ class Source:
         if folder.is_symlink() or not folder.is_dir():
             raise ImportError('Elige una carpeta normal, sin enlaces.')
         return cls(folder.resolve(), str(folder.resolve()))
+
+    @classmethod
+    def local(cls, path: Path):
+        return cls.archive(path) if path.suffix.lower() == '.zip' else cls.folder(path)
+
+    @classmethod
+    def archive(cls, path: Path):
+        """Descomprime datos acotados sin enlaces, rutas externas ni permisos ejecutables."""
+        temp = tempfile.TemporaryDirectory(prefix='vectoria-zip-')
+        root = Path(temp.name)
+        try:
+            with zipfile.ZipFile(path) as archive:
+                entries = archive.infolist()
+                if len(entries) > MAX_FILES:
+                    raise ImportError('ZIP con demasiadas entradas.')
+                total = 0
+                seen = set()
+                for entry in entries:
+                    name = entry.filename
+                    if '\\' in name or ':' in name or stat.S_ISLNK(entry.external_attr >> 16):
+                        raise ImportError('Ruta o enlace no admitido en ZIP.')
+                    target = _inside(root, name)
+                    if target in seen:
+                        raise ImportError('Entrada duplicada en ZIP.')
+                    seen.add(target)
+                    total += entry.file_size
+                    if entry.file_size > MAX_RESOURCE_FILE or total > MAX_SOURCE_BYTES:
+                        raise ImportError('ZIP supera los límites de tamaño descomprimido.')
+                    if entry.is_dir():
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(entry) as src, target.open('xb') as dest:
+                        copied = 0
+                        while chunk := src.read(65536):
+                            copied += len(chunk)
+                            if copied > entry.file_size or copied > MAX_RESOURCE_FILE:
+                                raise ImportError('Entrada ZIP demasiado grande.')
+                            dest.write(chunk)
+                    mode = entry.external_attr >> 16
+                    target.chmod(0o700 if mode & 0o111 else 0o600)
+            children = list(root.iterdir())
+            # GitHub incluye una carpeta envolvente; mantener la raíz real del catálogo.
+            if len(children) == 1 and children[0].is_dir():
+                root = children[0]
+            return cls(root, str(path.resolve()), temporary=temp)
+        except Exception:
+            temp.cleanup()
+            raise
 
     @classmethod
     def github(cls, url: str):
@@ -276,7 +327,11 @@ class PluginManager:
                 continue
             if c.kind == 'skill':
                 if c.package is not None:
-                    key = hashlib.sha256(str(c.package.relative_to(source.root)).encode()).hexdigest()[:16]
+                    relative = str(c.package.relative_to(source.root))
+                    folder = c.package.name if c.package != source.root else 'plugin'
+                    key = re.sub(r'[^a-zA-Z0-9_-]', '-', folder)[:64] or 'plugin'
+                    if key in choices_packages and choices_packages[key] != c.package:
+                        key += '-' + hashlib.sha256(relative.encode()).hexdigest()[:8]
                     packages[c.name] = f'plugins/{ident}/resources/{key}'
                     choices_packages[key] = c.package
                 for p in _inventory(c.source):
@@ -360,6 +415,54 @@ class PluginManager:
                 raise ImportError(f'Conflicto: {dest.name}; no se sobrescribe.')
         return copies, additions, [c.name for c in choices if c.id in wanted and c.kind == 'skill'], packages
 
+    def library(self) -> list[dict]:
+        """Un elemento visible por paquete, aunque varios procedan del mismo repositorio."""
+        result = []
+        for record in self.installed():
+            groups = {}
+            for name, rel in record.get('packages', {}).items():
+                folder = _inside(paths.config_dir(), rel)
+                groups.setdefault(folder, []).append(name)
+            if not groups:
+                groups[paths.plugins_dir() / record['id']] = record.get('skills', [])
+            for folder, skills in groups.items():
+                title = folder.name
+                description = ''
+                for manifest in ('plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json'):
+                    path = folder / manifest
+                    if path.is_file():
+                        meta = _json(_inside(folder, manifest))
+                        title = str(meta.get('name') or title)
+                        description = str(meta.get('description') or '')
+                        break
+                result.append(dict(id=record['id'], name=title, folder=str(folder),
+                                   skills=sorted(skills), shared=record.get('shared', False),
+                                   origin=record['origin'], commit=record.get('commit', ''),
+                                   description=description))
+        return result
+
+    def export_package(self, ident: str, folder: str, target: Path) -> None:
+        """ZIP de los archivos de texto registrados de un paquete, sin secretos ni extras."""
+        _, record = self._record(ident)
+        root = Path(folder)
+        registered = set(record.get('packages', {}).values())
+        if str(root.relative_to(paths.config_dir())) not in registered:
+            raise ImportError('Carpeta no registrada como paquete del plugin.')
+        self._check_owned(record)
+        entries = [(_inside(paths.config_dir(), rel), digest) for rel, digest in record['files'].items()
+                   if (paths.config_dir() / rel).is_relative_to(root)]
+        if any(p == target for p, _ in entries):
+            raise ImportError('El ZIP debe guardarse fuera del paquete.')
+        fd, temporary = tempfile.mkstemp(prefix='.plugin-', suffix='.zip', dir=target.parent)
+        os.close(fd)
+        try:
+            with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                for p, _ in entries:
+                    archive.write(p, p.relative_to(root))
+            os.replace(temporary, target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
     def _record(self, ident: str) -> tuple[Path, dict]:
         if not re.fullmatch('[a-f0-9]{32}', ident):
             raise ImportError('Registro de plugin inválido.')
@@ -389,7 +492,7 @@ class PluginManager:
         with self._lock:
             _, previous = self._record(ident)
             locator = previous.get('locator', previous['origin'])
-            source = Source.github(locator) if locator.startswith('https://') else Source.folder(Path(locator))
+            source = Source.github(locator) if locator.startswith('https://') else Source.local(Path(locator))
             try:
                 selected = previous.get('selected')
                 if not selected:
@@ -439,6 +542,14 @@ class PluginManager:
                 provider=provider, model=model, shared=shared, skills=skills, packages=packages,
                 files={str(p.relative_to(paths.config_dir())): hashlib.sha256(data).hexdigest()
                        for p, data in copies.items()}, mcp=additions), indent=2))
+            for removed in owned - set(copies):
+                folder = removed.parent
+                while folder not in (paths.config_dir(), paths.plugins_dir(), paths.skills_dir(), paths.agents_dir()):
+                    try:
+                        folder.rmdir()
+                    except OSError:
+                        break
+                    folder = folder.parent
         except Exception:
             for p, data in backup.items():
                 if data is None:

@@ -128,8 +128,8 @@ class CliTest(TempHomeTestCase):
         repo.ensure_defaults()
         original = repo.read_text("claude")
         repo.save_text(original.replace("Claude Code", "Mi Claude"))
-        (repo.root / "chatgpt/AGENT.md").unlink()
-        self.assertEqual(repo.ensure_defaults(), 1)
+        repo.delete("chatgpt")
+        self.assertEqual(repo.ensure_defaults(), 0)           # eliminado: no vuelve
         self.assertEqual(repo.get("claude").name, "Mi Claude")
         self.assertIsInstance(reg.create("claude-cli"), CliProvider)
         for changes in ({"region": "LOCAL"}, {"needs_key": True}, {"base_url": "https://example.org"},

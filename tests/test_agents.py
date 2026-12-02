@@ -103,13 +103,17 @@ class RepositoryTest(TempHomeTestCase):
         (repo.root / "roto/AGENT.md").write_text("basura", encoding="utf-8")
         repo.list()
         self.assertIn("roto", repo.errors)
-        # borrar = mover a papelera; el asistente no se borra
+        # borrar = mover a papelera; también el asistente, y no vuelve al reiniciar
         repo.set_project(None)
         repo.delete("redactor")
         self.assertIsNone(repo.get("redactor"))
         self.assertTrue((paths.config_dir() / ".papelera/redactor/AGENT.md").exists())
-        with self.assertRaises(AgentError):
-            repo.delete("asistente")
+        repo.delete("asistente")
+        repo.delete("claude")
+        (repo.root / ".iniciado").unlink()              # instalación anterior a la marca
+        self.assertEqual(repo.ensure_defaults(), 0)
+        self.assertIsNone(repo.get("asistente"))
+        self.assertIsNone(repo.get("claude"))
 
     def test_save_validates(self):
         repo = AgentRepository()

@@ -5,7 +5,7 @@ role: worker
 provider: mock
 model: mock-rapido   # cámbialo en el chat o aquí (verificar el nombre del modelo)
 max_tokens: 8192
-tools: [remember, recall, use_skill]
+tools: [remember, recall, use_skill, send_message]
 permissions:
   network: false
   write: none

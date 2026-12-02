@@ -10,7 +10,8 @@ from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QScrollArea
 
 from ...providers.registry import ProviderRegistry
 from .. import theme as T
-from ..widgets.common import clear_layout, label
+from ..widgets.common import clear_layout, label, button
+from ..widgets.model_list import fill_models, model_value
 
 _MD_FEATURES = (QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                 | QTextDocument.MarkdownFeature.MarkdownNoHTML)
@@ -80,6 +81,7 @@ class TargetBar(QFrame):
     """Selector rápido: agente activo y su proveedor/modelo (se guarda en su AGENT.md)."""
 
     agent_changed = pyqtSignal(str)
+    native_command = pyqtSignal(str, str)
     model_changed = pyqtSignal(str, str, str)  # agente, proveedor, modelo
 
     def __init__(self, registry: ProviderRegistry, parent: QWidget | None = None):
@@ -100,13 +102,14 @@ class TargetBar(QFrame):
         self.provider.currentIndexChanged.connect(self._provider_changed)
         lay.addWidget(self.provider)
         self.model = QComboBox()
-        self.model.setEditable(True)
         self.model.setMinimumWidth(240)
-        self.model.lineEdit().editingFinished.connect(self._emit_model)
         self.model.activated.connect(lambda _i: self._emit_model())
         lay.addWidget(self.model)
         self.hint = label("", "Dim")
         lay.addWidget(self.hint)
+        self.native_button = button('Configurar /model', 'Ghost')
+        self.native_button.clicked.connect(lambda: self.native_command.emit(self.current_agent(), '/model'))
+        lay.addWidget(self.native_button)
         lay.addStretch()
         self._loading = False
         self._agents: dict[str, object] = {}
@@ -127,7 +130,11 @@ class TargetBar(QFrame):
         a = self._agents.get(self.current_agent())
         self._loading = True
         self.provider.clear()
-        for cfg in self.registry.all():
+        offered = self.registry.selectable()
+        current = self.registry.get(a.provider) if a is not None else None
+        if current is not None and current not in offered:
+            offered = [*offered, current]      # el que ya usa el agente siempre se muestra
+        for cfg in offered:
             if not cfg.enabled:
                 continue
             suffix = "" if self.registry.has_key(cfg.id) else "  (sin clave)"
@@ -141,15 +148,17 @@ class TargetBar(QFrame):
         self._update_hint()
 
     def _fill_models(self, model: str) -> None:
-        cfg = self.registry.get(self.provider.currentData() or "")
-        self.model.blockSignals(True)
-        self.model.clear()
-        if cfg:
-            names = list(dict.fromkeys([m for m in [cfg.default_model, *cfg.suggested_models,
-                                                    *cfg.pricing.keys()] if m]))
-            self.model.addItems(names)
-            self.model.setCurrentText(model or cfg.default_model)
-        self.model.blockSignals(False)
+        provider = self.provider.currentData() or ""
+        fill_models(self.model, self.registry, provider, model,
+                    lambda: self._models_ready(provider))
+        line = self.model.lineEdit()
+        if line is not None and not line.property("wired"):
+            line.setProperty("wired", True)
+            line.editingFinished.connect(self._emit_model)
+
+    def _models_ready(self, provider: str) -> None:
+        if self.current_provider() == provider:
+            self._fill_models(self.current_model())
 
     def _agent_changed(self) -> None:
         if self._loading:
@@ -160,7 +169,8 @@ class TargetBar(QFrame):
     def _provider_changed(self) -> None:
         if self._loading:
             return
-        self._fill_models("")
+        cfg = self.registry.get(self.current_provider())
+        self._fill_models(cfg.default_model if cfg else "")
         self._emit_model()
 
     def _emit_model(self) -> None:
@@ -178,7 +188,14 @@ class TargetBar(QFrame):
         if cfg is None:
             self.hint.setText("")
             return
-        self.hint.setText(f"región {cfg.region}" if cfg.region != "CN" else "⚠ región CN")
+        cli = cfg.type == 'cli'
+        self.model.setVisible(not cli)
+        self.provider.setVisible(not cli)
+        self.native_button.setVisible(cli)
+        agent = self._agents.get(self.current_agent())
+        chosen = [agent.model or 'default', agent.extra.get('effort', '')] if agent else []
+        self.hint.setText(' · '.join(['CLI', *filter(None, chosen)]) if cli else
+                          (f"región {cfg.region}" if cfg.region != "CN" else "⚠ región CN"))
         self.hint.setStyleSheet(f"color: {T.AMBER};" if cfg.region == "CN" else "")
 
     def current_agent(self) -> str:
@@ -188,7 +205,7 @@ class TargetBar(QFrame):
         return self.provider.currentData() or ""
 
     def current_model(self) -> str:
-        return self.model.currentText().strip()
+        return model_value(self.model)
 
 
 class ChatView(QWidget):
@@ -215,6 +232,7 @@ class ChatView(QWidget):
         self._stick = True
         # Streaming: burbujas por petición y repintado agrupado.
         self.streams: dict[str, MessageBubble] = {}
+        self._previous_segments: dict[str, list[str]] = {}
         self._dirty: set[str] = set()
         self._flush = QTimer(self)
         self._flush.setInterval(STREAM_FLUSH_MS)
@@ -265,6 +283,21 @@ class ChatView(QWidget):
         if not self._flush.isActive():
             self._flush.start()
 
+    def pause_stream(self, request_id: str) -> None:
+        """Cierra el tramo anterior al envío y deja el siguiente al pie del chat."""
+        self._dirty.discard(request_id)
+        bubble = self.streams.pop(request_id, None)
+        if bubble is None:
+            return
+        if bubble.text.strip():
+            self._previous_segments.setdefault(request_id, []).append(bubble.text)
+            bubble.set_text(bubble.text.strip())
+            bubble.set_footer("")
+        else:
+            self.inner_lay.removeWidget(bubble)
+            bubble.hide()
+            bubble.deleteLater()
+
     def _flush_streams(self) -> None:
         sb = self.scroll.verticalScrollBar()
         self._stick = sb.value() >= sb.maximum() - 24
@@ -276,7 +309,15 @@ class ChatView(QWidget):
         self._flush.stop()  # en reposo no hay temporizador activo
 
     def finish_stream(self, request_id: str, author: str, text: str, footer: str,
-                      color: str | None = None, error: str | None = None) -> None:
+                      color: str | None = None, error: str | None = None,
+                      *, delegated: bool = False) -> None:
+        for previous in self._previous_segments.pop(request_id, []):
+            if text.lstrip().startswith(previous.strip()):
+                text = text.lstrip()[len(previous.strip()):].lstrip()
+        if delegated and not text.strip():
+            self.pause_stream(request_id)
+            self._previous_segments.pop(request_id, None)
+            return
         self._dirty.discard(request_id)
         if not self._dirty:
             self._flush.stop()
@@ -307,6 +348,7 @@ class ChatView(QWidget):
 
     def clear(self) -> None:
         self.streams.clear()
+        self._previous_segments.clear()
         self._dirty.clear()
         clear_layout(self.inner)
         self.inner_lay.addStretch()

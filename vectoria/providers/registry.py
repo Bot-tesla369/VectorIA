@@ -94,13 +94,6 @@ DEFAULT_PROVIDERS: dict[str, dict[str, Any]] = {
         "base_url": "https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
         "region": "CN", "models_api": "dashscope",
     },
-    "openrouter": {
-        "name": "OpenRouter", "type": "openai_compat", "base_url": "https://openrouter.ai/api/v1",
-        "region": "US", "headers": {"X-OpenRouter-Title": "VectorIA"},
-        # Preferencias de enrutado: no permitir que guarden datos. Para no pasar por
-        # servidores en China, añade sus slugs (verifícalos en openrouter.ai) a "ignore".
-        "extra_body": {"provider": {"data_collection": "deny"}},
-    },
     "mock": {
         "name": "Prueba (sin red)", "type": "mock", "base_url": "", "region": "LOCAL",
         "needs_key": False, "default_model": "mock-rapido",
@@ -108,6 +101,7 @@ DEFAULT_PROVIDERS: dict[str, dict[str, Any]] = {
     },
 }
 BUILTIN_IDS = tuple(DEFAULT_PROVIDERS)
+REMOVED_IDS = ("openrouter", "ollama")     # retirados: se ignoran aunque sigan en el archivo
 MODELS_APIS = ("openai", "dashscope")
 
 
@@ -286,7 +280,7 @@ class ProviderRegistry:
                 errors.append(str(e))
                 configs[pid] = validate(pid, copy.deepcopy(default), builtin=True)
         for pid, val in raw.items():
-            if pid in configs:
+            if pid in configs or pid in REMOVED_IDS:
                 continue
             try:
                 configs[pid] = validate(str(pid), val)
@@ -314,6 +308,10 @@ class ProviderRegistry:
 
     def all(self) -> list[ProviderConfig]:
         return list(self.configs.values())
+
+    def selectable(self) -> list[ProviderConfig]:
+        """Los que se ofrecen en la interfaz; el de prueba queda solo para la demo."""
+        return [c for c in self.configs.values() if c.type != "mock"]
 
     def update(self, pid: str, raw: dict[str, Any]) -> ProviderConfig:
         """Sustituye la configuración de ``pid`` tras validarla y la guarda."""

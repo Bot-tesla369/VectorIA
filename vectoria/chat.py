@@ -23,11 +23,13 @@ from .agents.memory import AgentMemory
 from .agents.runtime import AgentRuntime, RunResult
 from .agents.skills import SkillRepository
 from .config import Settings
+from .communication import Exchange, bind_communication, run_terminal_agent
 from .events import EventBus
 from .providers.base import ChatMessage, ProviderError
-from .providers.cli import EFFORTS
+from .providers.cli import efforts_for
 from .providers.pricing import unpriced_note
 from .providers.registry import ConfigError, ProviderConfig, ProviderRegistry
+from .providers.terminal_bridge import TerminalBridge
 from .security.policy import PRIVATE, load_project_config, strictest
 from .security.redact import redact_with_findings
 from .store import Store
@@ -84,8 +86,7 @@ def check_region_policy(sensitivity: str, region: str, provider_name: str) -> No
         raise ProviderError(
             "policy",
             f"este proyecto es privado y «{provider_name}» procesa los datos en China. "
-            "Elige un proveedor US/EU/LOCAL, o usa sus modelos a través de OpenRouter con "
-            "las preferencias de enrutado adecuadas.")
+            "Elige un proveedor de otra región.")
 
 
 class ChatService:
@@ -105,6 +106,7 @@ class ChatService:
             chars_per_token=int(settings.get("context.chars_per_token", 4)))
         self.runtime = AgentRuntime(store, registry, bus, settings, self.enforce_policy,
                                     self.preflight)
+        self.terminal_bridge = TerminalBridge()
         self.pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="vectoria-chat")
         self._cancels: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
@@ -168,7 +170,8 @@ class ChatService:
             budget_daily_usd=agent.budget_daily_usd, color=agent.color,
             project_path=project_path, terminal_tools=terminal,
             extra_context=list(extra_context or []), fallback=list(agent.fallback),
-            effort=agent.extra.get("effort") if agent.extra.get("effort") in EFFORTS else None)
+            effort=agent.extra.get("effort")
+            if agent.extra.get("effort") in efforts_for(agent.provider) else None)
         manager = self.mcp
         if manager is not None and agent.mcp:
             assert target.executor is not None
@@ -180,16 +183,21 @@ class ChatService:
         return target
 
     # ---------------------------------------------------------------- política
-    def effective_sensitivity(self, target: ChatTarget, declared: str = "normal") -> str:
+    def effective_sensitivity_for(self, project_path: str | None, declared: str = "normal",
+                                  target_sensitivity: str = "normal") -> str:
         """La más restrictiva entre lo declarado, la base de datos y ``project.yaml``.
 
         Se consulta en el momento: un proyecto que pasa a privado corta el siguiente envío.
         """
-        values: list[str | None] = [declared, target.sensitivity]
-        if target.project_path:
-            values.append(self.store.project_sensitivity(target.project_path))
-            values.append(load_project_config(target.project_path).sensitivity)
+        values: list[str | None] = [declared, target_sensitivity]
+        if project_path:
+            values.append(self.store.project_sensitivity(project_path))
+            values.append(load_project_config(project_path).sensitivity)
         return strictest(*values)
+
+    def effective_sensitivity(self, target: ChatTarget, declared: str = "normal") -> str:
+        """La más restrictiva entre lo declarado, la base de datos y ``project.yaml``."""
+        return self.effective_sensitivity_for(target.project_path, declared, target.sensitivity)
 
     def enforce_policy(self, target: ChatTarget, cfg: ProviderConfig,
                        declared: str = "normal") -> None:
@@ -253,6 +261,56 @@ class ChatService:
                                cancel)
         return request_id, fut
 
+    def send_terminal(self, conversation_id: int, text: str, agent: AgentDef,
+                      project_path: str | None = None,
+                      sensitivity: str = "normal") -> tuple[str, "Future[Any]"]:
+        """Envía ``text`` a un agente Terminal en su sesión kitty con relevo central."""
+        cfg = self.registry.get(agent.provider)
+        if cfg is None:
+            raise ProviderError("config", f"proveedor «{agent.provider}» desconocido")
+        if not cfg.enabled:
+            raise ProviderError("config", f"«{cfg.name}» está desactivado")
+        eff_sensitivity = self.effective_sensitivity_for(project_path, sensitivity)
+        self.enforce_policy(self.target_for(agent, project_path), cfg, eff_sensitivity)
+        clean, kinds = redact_with_findings(text)
+        if kinds:
+            self.store.audit("filtro_secretos", "redact", f"{agent.provider}/{agent.model}",
+                             "redactado", {"tipos": sorted(set(kinds)), "n": len(kinds)})
+        meta: dict[str, Any] = {"to": agent.id}
+        if kinds:
+            meta["redacted"] = sorted(set(kinds))
+        self.store.add_message(conversation_id, "user", clean, meta=meta)
+        self.store.audit(agent.id, "terminal_bridge.send", agent.provider, "ok")
+        request_id = uuid.uuid4().hex[:12]
+        cancel = threading.Event()
+        with self._lock:
+            self._cancels[request_id] = cancel
+        if kinds:
+            self.bus.emit(E.AGENT_MESSAGE, agent_id="sistema", request_id=request_id,
+                          kind="notice", text="He ocultado posibles secretos de tu mensaje "
+                          f"antes de enviarlo ({', '.join(sorted(set(kinds)))}).")
+        fut = self.pool.submit(self._run_terminal, request_id, conversation_id, agent, clean,
+                               project_path, eff_sensitivity, cancel)
+        return request_id, fut
+
+    def _run_terminal(self, request_id: str, conversation_id: int, agent: AgentDef, text: str,
+                      project_path: str | None, sensitivity: str,
+                      cancel: threading.Event) -> str | None:
+        try:
+            return run_terminal_agent(
+                self, request_id, conversation_id, agent, text, project_path, cancel,
+                sensitivity=sensitivity, allow_handoff=True)
+        except Exception:
+            log.exception("Error inesperado en el puente de terminal")
+            self.bus.emit(E.AGENT_MESSAGE, agent_id=agent.id, request_id=request_id, kind="error",
+                          text="", error="Error interno (ver logs)",
+                          provider=agent.provider, model=agent.model)
+            self.bus.emit(E.AGENT_STATUS, agent_id=agent.id, status="error", request_id=request_id)
+            return None
+        finally:
+            with self._lock:
+                self._cancels.pop(request_id, None)
+
     def _history(self, conversation_id: int, agent_id: str, provider_id: str,
                  new_text: str) -> list[ChatMessage]:
         """Conversación compartida: lo propio con sus roles, lo de otros agentes como contexto.
@@ -293,7 +351,11 @@ class ChatService:
                     out.append(ChatMessage("user", with_context(r["content"])))
                 else:
                     others.append(f"Usuario → @{to}: {r['content']}")
-            elif r["agent_id"] == agent_id:
+            elif meta.get("coordination") and meta.get("to") == agent_id:
+                out.append(ChatMessage("user", with_context(
+                    f"Mensaje de @{r['agent_id']}:\n" + wrap_untrusted(
+                        r["content"], f"mensaje de @{r['agent_id']}"))))
+            elif r["agent_id"] == agent_id and not meta.get("coordination"):
                 raw = meta.get("raw") if meta.get("provider") == provider_id else None
                 out.append(ChatMessage("assistant", r["content"], raw=raw,
                                        raw_provider=meta.get("provider")))
@@ -305,15 +367,29 @@ class ChatService:
         return out
 
     def _run(self, request_id: str, conversation_id: int, user_msg_id: int,
-             history: list[ChatMessage], target: ChatTarget, cancel: threading.Event) -> None:
+             history: list[ChatMessage], target: ChatTarget, cancel: threading.Event,
+             exchange: Exchange | None = None, path: tuple[str, ...] = (),
+             allow_terminal: bool = True) -> RunResult | None:
         agent = target.agent_id
         cfg = self.registry.get(target.provider_id)
         assert cfg is not None
         meta_base = {"provider": cfg.id, "model": target.model, "request_id": request_id}
-        self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="thinking", request_id=request_id)
+        if len(path) > 1:
+            meta_base.update(to=path[-2], in_reply_to=user_msg_id)
+        self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="thinking", request_id=request_id,
+                      to=meta_base.get("to"))
         partial: list[str] = []
         progress = RunResult()
         t0 = time.monotonic()
+        timer = None
+        if exchange is None:
+            exchange = Exchange(max(0, min(16, int(self.settings.get(
+                "communication.max_exchanges", 4)))))
+            path = (agent,)
+            timer = threading.Timer(float(self.settings.get("limits.task_timeout_s", 1800)),
+                                    cancel.set)
+            timer.daemon = True
+            timer.start()
 
         def effective() -> tuple[ProviderConfig, str, dict[str, Any]]:
             """Quién atendía de verdad (puede ser una reserva) y los metadatos del mensaje."""
@@ -324,6 +400,10 @@ class ChatService:
                 meta["segments"] = list(progress.segments)
             return used, model, meta
         try:
+            target = bind_communication(
+                self, target, conversation_id, cancel, exchange, path, request_id=request_id,
+                allow_handoff=len(path) == 1 and cfg.type != "cli" and not target.terminal_tools,
+                allow_terminal=allow_terminal)
             messages = list(history)
             system = target.system
             if target.executor is not None:
@@ -332,7 +412,7 @@ class ChatService:
                                            target.executor.skills)
                 system, messages = built.system, built.messages
             res = self.runtime.run(target, system, messages, cancel, request_id, partial=partial,
-                                   result=progress)
+                                   result=progress, reply_to=meta_base.get("to"))
         except (ProviderError, ConfigError) as e:
             err = e if isinstance(e, ProviderError) else ProviderError("config", str(e))
             text = "".join(partial)
@@ -359,6 +439,8 @@ class ChatService:
             self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="error", request_id=request_id)
             return
         finally:
+            if timer is not None:
+                timer.cancel()
             with self._lock:
                 self._cancels.pop(request_id, None)
 
@@ -366,19 +448,22 @@ class ChatService:
         cfg, model, meta = effective()
         meta.update(usage=asdict(total), cost_usd=total_cost, unpriced=res.unpriced,
                     stop_reason=res.stop_reason, raw=res.raw, iterations=res.iterations)
+        delegated = bool(res.terminal and res.terminal[0] == "delegate_task")
         msg_id = self.store.add_message(conversation_id, "agent", final_text, agent_id=agent,
-                                        meta=meta)
+                                        meta=meta) if final_text or not delegated else None
         self.store.audit(agent, "chat", f"{cfg.id}/{model}", "ok",
                          {"in": total.input_tokens, "out": total.output_tokens,
                           "cost": total_cost, "iter": res.iterations,
                           "ms": int((time.monotonic() - t0) * 1000)})
-        self.bus.emit(E.AGENT_MESSAGE, agent_id=agent, request_id=request_id, kind="final",
+        self.bus.emit(E.AGENT_MESSAGE, agent_id=agent, request_id=request_id,
+                      kind="delegated" if delegated else "final", to=meta.get("to"),
                       text=final_text, message_id=msg_id, provider=cfg.id, model=model,
                       usage=asdict(total), cost_usd=total_cost, unpriced=res.unpriced,
                       stop_reason=res.stop_reason)
         self.bus.emit(E.COST_UPDATED, agent_id=agent, provider=cfg.id, cost_usd=total_cost)
         self.bus.emit(E.AGENT_STATUS, agent_id=agent, status="idle", request_id=request_id)
         self._check_budget_warning(cfg.id, cfg.name, cfg.budget_daily_usd)
+        return res
 
     def _check_budget_warning(self, pid: str, name: str, budget: float | None) -> None:
         if not budget:

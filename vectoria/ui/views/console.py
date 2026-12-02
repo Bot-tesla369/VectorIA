@@ -1,6 +1,6 @@
 """Consola acotada, efímera y de texto plano de los agentes CLI."""
 from collections import deque
-from typing import Callable
+from typing import Any, Callable
 
 from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QPlainTextEdit,
                              QVBoxLayout, QWidget)
@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QPlainTextEdit,
 from ... import events as E
 from ...events import Event
 from ...security.redact import redact
-from ..terminal_launcher import PROFILES, KittyTerminalManager
+from ..terminal_launcher import PROFILES, PROVIDER_BY_PROFILE, KittyTerminalManager
 from ..widgets.common import button, label
 
 
@@ -16,10 +16,12 @@ class TerminalRow(QFrame):
     """Una fila por modelo CLI: abrir una sesión nativa en kitty y ver las abiertas."""
 
     def __init__(self, manager: KittyTerminalManager, profile: str, cmd: str, title: str,
-                 project_path: Callable[[], str | None]):
+                 project_path: Callable[[], str | None],
+                 agent_for_provider: Callable[[str], Any | None] | None = None):
         super().__init__()
         self.manager, self.profile, self.cmd, self.title = manager, profile, cmd, title
         self.project_path = project_path
+        self.agent_for_provider = agent_for_provider or (lambda _provider: None)
         self.setObjectName("Card")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 10, 14, 10)
@@ -38,9 +40,27 @@ class TerminalRow(QFrame):
         outer.addLayout(self.list_layout)
         self.refresh()
 
+    def _agent(self) -> Any | None:
+        provider = PROVIDER_BY_PROFILE.get(self.profile, "")
+        return self.agent_for_provider(provider) if provider else None
+
+    def _hint(self) -> str:
+        agent = self._agent()
+        if not agent:
+            return ""
+        bits = [agent.model] if agent.model and agent.model != "default" else []
+        if agent.extra.get("effort"):
+            bits.append(f"esfuerzo {agent.extra['effort']}")
+        return (f"Usará de @{agent.id}: {', '.join(bits)}."
+                if bits else "")
+
     def open_terminal(self) -> None:
+        agent = self._agent()
+        model = (agent.model if agent else "") or ""
+        effort = (agent.extra.get("effort") if agent else "") or ""
         try:
-            self.manager.open(self.profile, self.cmd, self.title, cwd=self.project_path())
+            self.manager.open(self.profile, self.cmd, self.title, cwd=self.project_path(),
+                              model=model, effort=effort)
         except RuntimeError as exc:
             self.status.setText(str(exc))
         self.refresh()
@@ -53,7 +73,7 @@ class TerminalRow(QFrame):
             self.status.setText(f"No se encontró «{self.cmd}» en el PATH.")
             self.open_btn.setEnabled(False)
         else:
-            self.status.setText("")
+            self.status.setText(self._hint())
             self.open_btn.setEnabled(True)
         while self.list_layout.count():
             item = self.list_layout.takeAt(0)
@@ -78,19 +98,20 @@ class TerminalRow(QFrame):
 class ConsoleView(QWidget):
     MAX_LINES = 1000
 
-    def __init__(self, project_path: Callable[[], str | None] | None = None):
+    def __init__(self, project_path: Callable[[], str | None] | None = None,
+                 agent_for_provider: Callable[[str], Any | None] | None = None):
         super().__init__()
         self.lines = deque(maxlen=self.MAX_LINES)
         self.terminals = KittyTerminalManager()
         layout = QVBoxLayout(self)
         layout.addWidget(label("Terminales CLI", "H2"))
         layout.addWidget(label("Sesión nativa e independiente en kitty por modelo; "
-                               "cada una se controla con sus propias herramientas.",
-                               "Muted", wrap=True))
+                               "cada una se controla con sus propias herramientas y, si el "
+                               "agente de Agentes tiene modelo o esfuerzo, con esos.", "Muted", wrap=True))
         self.rows: list[TerminalRow] = []
         for profile, title, cmd in PROFILES:
             row = TerminalRow(self.terminals, profile, cmd, title,
-                              project_path or (lambda: None))
+                              project_path or (lambda: None), agent_for_provider)
             self.rows.append(row)
             layout.addWidget(row)
         self.agents = QComboBox()
@@ -101,6 +122,11 @@ class ConsoleView(QWidget):
         self.output.document().setMaximumBlockCount(self.MAX_LINES)
         layout.addWidget(self.output)
         self.agents.currentIndexChanged.connect(self.refresh)
+
+    def refresh_rows(self) -> None:
+        """Al cambiar de agente/proyecto, para que el aviso de modelo/esfuerzo quede al día."""
+        for row in self.rows:
+            row.refresh()
 
     def on_event(self, ev: Event) -> None:
         if ev.type != E.CLI_OUTPUT:

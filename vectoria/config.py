@@ -25,10 +25,14 @@ DEFAULTS: dict[str, Any] = {
         "right_panel_collapsed": False,
         "last_view": "chat",
         "window_geometry": "",
+        "hidden_projects": [],
     },
     "orchestration": {
         "max_parallel_agents": 3,
         "require_plan_approval": True,
+    },
+    "communication": {
+        "max_exchanges": 4,
     },
     "limits": {
         "max_tool_calls_per_task": 25,

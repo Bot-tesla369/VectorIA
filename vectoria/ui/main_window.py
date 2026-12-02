@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 from PyQt6.QtCore import QByteArray, QSize, Qt, QTimer
@@ -11,6 +12,8 @@ from PyQt6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMen
 
 from .. import APP_NAME, events
 from ..agents import scope
+from ..agents.skills import SkillError
+from ..agents.invocations import expand as expand_skills, names as skill_names
 from ..agents.definition import AgentDef, AgentError
 from ..chat import BudgetExceeded, ChatService, ChatTarget
 from ..orchestration.orchestrator import Orchestrator
@@ -18,9 +21,10 @@ from ..orchestration.router import route, chain_request
 from ..config import Settings
 from ..events import Event, EventBus
 from ..providers.base import ProviderError
-from ..providers.cli import EFFORTS
+from ..providers.cli import efforts_for
 from ..providers.pricing import format_cost, format_total, unpriced_note
 from ..providers.registry import ProviderRegistry
+from ..providers.terminal_controls import send_control
 from ..tools.registry import CHAT_READ_TOOLS
 from ..store import Store
 from . import theme as T
@@ -32,11 +36,11 @@ from .views.agents import AgentsView
 from .views.office import OfficeView
 from .views.mcp import McpView
 from .views.plugins import PluginsView
+from .worker import run_async
 from ..plugins.importer import PluginManager
 from .views.audit import AuditView
 from .views.chat import ChatView
 from .views.console import ConsoleView
-from .views.file_preview import FilePreviewView
 from .views.placeholder import PlaceholderView
 from .views.providers import ProvidersView
 from .views.settings import SettingsView
@@ -55,6 +59,11 @@ TABS = [("chat", "Chat", "Ctrl+1"), ("office", "Oficina", "Ctrl+2"),
         ("tasks", "Tareas", "Ctrl+3"), ("console", "Consola", "Ctrl+4")]
 
 PLACEHOLDERS = {}
+
+# Agentes de Tipo Terminal: en el chat 1:1 directo (no en el orquestador ni la cadena,
+# que necesitan el protocolo de herramientas estructurado) se hablan por el puente a una
+# sesión kitty real en vez del CLI sin cabecera (K2, decisión de Daniel, 2026-11-29).
+TERMINAL_BRIDGE_PROVIDERS = {"claude-cli", "codex-cli", "gemini-cli"}
 
 
 class MainWindow(QMainWindow):
@@ -98,7 +107,7 @@ class MainWindow(QMainWindow):
         self.sidebar.navigate.connect(self.go)
         self.sidebar.open_project.connect(self.choose_project)
         self.sidebar.project_selected.connect(self.set_project)
-        self.sidebar.file_activated.connect(self.preview_file)
+        self.sidebar.project_removed.connect(self.remove_project)
         body.addWidget(self.sidebar)
 
         # ------------------------------------------------------ zona central
@@ -146,13 +155,14 @@ class MainWindow(QMainWindow):
         assert self.chat.target is not None
         self.chat.target.agent_changed.connect(self._agent_changed)
         self.chat.target.model_changed.connect(self._agent_model_changed)
+        self.chat.target.native_command.connect(self.configure_terminal)
         self._add_view("chat", self.chat)
-        self.console = ConsoleView(self._project_path)
+        self.console = ConsoleView(self._project_path, self._agent_for_provider)
         self._add_view("console", self.console)
         self.agents_view = AgentsView(
             chat.agents, registry, chat.skills, store, chat.memory_for,
             mcp_servers=lambda: list(chat.mcp.servers()) if chat.mcp else [],
-            project_path=self._project_path)
+            project_path=self._project_path, projects=self.visible_projects)
         self.agents_view.agents_changed.connect(self.reload_agents)
         self._add_view("agents", self.agents_view)
         self._add_view("skills", SkillsView(chat.skills, store))
@@ -180,6 +190,7 @@ class MainWindow(QMainWindow):
                 return (agent.provider, agent.model) if agent else ("mock", "mock-rapido")
             self.plugins_view = PluginsView(PluginManager(chat.mcp), plugin_model)
             self.plugins_view.changed.connect(self.reload_agents)
+            self.plugins_view.skill_requested.connect(self.insert_skill)
             self.plugins_view.changed.connect(self.mcp_view.reload)
             self._add_view("plugins", self.plugins_view)
         for key, (title, sub, text, phase) in PLACEHOLDERS.items():
@@ -192,8 +203,6 @@ class MainWindow(QMainWindow):
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setWidget(self.settings_view)
         self._add_view("settings", settings_scroll)
-        self.preview = FilePreviewView()
-        self._add_view("preview", self.preview)
         cl.addWidget(self.stack, 1)
 
         # ------------------------------------------------------ barra de entrada
@@ -272,8 +281,7 @@ class MainWindow(QMainWindow):
         for k, b in self.tab_btns.items():
             b.setChecked(k == key)
         self.sidebar.set_active(key)
-        if key != "preview":
-            self.settings.set("ui.last_view", key)
+        self.settings.set("ui.last_view", key)
 
     def toggle_sidebar(self) -> None:
         self.sidebar.setVisible(not self.sidebar.isVisible())
@@ -315,9 +323,13 @@ class MainWindow(QMainWindow):
         CommandPalette(self.palette_commands(), self).exec()
 
     # --------------------------------------------------------------- proyectos
+    def visible_projects(self) -> list:
+        hidden = set(self.settings.get("ui.hidden_projects") or [])
+        return [p for p in self.store.list_projects() if p["id"] not in hidden]
+
     def refresh_projects(self) -> None:
         current = self.settings.get("last_project_id")
-        projects = self.store.list_projects()
+        projects = self.visible_projects()
         if current is not None and not any(p["id"] == current for p in projects):
             current = None
         self.sidebar.set_projects(projects, current)
@@ -331,6 +343,8 @@ class MainWindow(QMainWindow):
         self.set_project(pid)
 
     def set_project(self, project_id: int) -> None:
+        hidden = self.settings.get("ui.hidden_projects") or []
+        self.settings.set("ui.hidden_projects", [i for i in hidden if i != project_id])
         self.settings.set("last_project_id", project_id)
         self.settings.save()
         self.conversation_id = None
@@ -342,9 +356,16 @@ class MainWindow(QMainWindow):
         row = self.store.get_project(pid) if pid is not None else None
         return row["path"] if row is not None else None
 
-    def preview_file(self, path: str) -> None:
-        self.preview.show_file(path)
-        self.go("preview")
+    def remove_project(self, project_id: int) -> None:
+        """Solo lo oculta: la carpeta y sus conversaciones se conservan."""
+        hidden = self.settings.get("ui.hidden_projects") or []
+        self.settings.set("ui.hidden_projects", sorted({*hidden, project_id}))
+        if self.settings.get("last_project_id") == project_id:
+            self.settings.set("last_project_id", None)
+            self.conversation_id = None
+        self.settings.save()
+        self.refresh_projects()
+        self.reload_agents()
 
     # ------------------------------------------------------------------- chat
     def _ensure_conversation(self) -> int:
@@ -373,13 +394,47 @@ class MainWindow(QMainWindow):
         assert self.chat.target is not None
         self.chat.target.load(agents, active)
         self.input.editor.set_agents(list(self.agents))
+        self._refresh_composer()
         self.office.set_agents(agents)
         if hasattr(self, "agents_view"):
             self.agents_view.refresh(self.agents_view.current)
+        if hasattr(self, "console"):
+            self.console.refresh_rows()
         self.refresh_team()
 
     def _agent_changed(self, agent_id: str) -> None:
         self.settings.set("chat.agent", agent_id)
+        self._refresh_composer()
+
+    def _refresh_composer(self):
+        agent = self.active_agent()
+        self.input.editor.set_context(agent.provider if agent else '', skill_names(self.chat_service.skills),
+                                      {a.id: a.provider for a in self.agents.values()})
+
+    def insert_skill(self, name: str):
+        self.go('chat')
+        self.input.editor.insertPlainText(f'//{name} ')
+        self.input.focus()
+
+    def configure_terminal(self, agent_id: str, command: str):
+        agent = self.chat_service.agents.get(agent_id)
+        if agent is None or agent.provider not in TERMINAL_BRIDGE_PROVIDERS:
+            self.chat.add_message('error', 'Terminal', 'Selecciona un agente CLI.')
+            return
+        project = self._project_path()
+        self.agents_view.status.setText(f'Abriendo {agent.name} · {command}…')
+        def job():
+            session = self.terminal_bridge.ensure_open(agent.id, agent.provider, agent.name, cwd=project,
+                                                      model=agent.model, effort=agent.extra.get('effort', ''))
+            send_control(self.terminal_bridge, session, command)
+        def done(_):
+            message = f'{command} enviado a {agent.name}. Completa el menú en su terminal kitty.'
+            self.agents_view.status.setText(message)
+            self.chat.add_message('system', 'Configuración CLI', message)
+        def fail(error):
+            self.agents_view.status.setText(str(error))
+            self.chat.add_message('error', 'Terminal', str(error))
+        run_async(job, done, fail)
 
     def _agent_model_changed(self, agent_id: str, provider: str, model: str) -> None:
         """Selector rápido: guarda proveedor/modelo en el AGENT.md del agente."""
@@ -397,6 +452,7 @@ class MainWindow(QMainWindow):
         self.store.audit("usuario", "agent.model", agent_id, "ok", {"provider": provider,
                                                                     "model": model})
         self.refresh_team()
+        self._refresh_composer()
 
     def use_model_everywhere(self, provider: str, model: str) -> None:
         answer = QMessageBox.question(
@@ -433,6 +489,13 @@ class MainWindow(QMainWindow):
         assert self.chat.target is not None
         return self.agents.get(self.chat.target.current_agent())
 
+    def _agent_for_provider(self, provider: str) -> AgentDef | None:
+        """Para Consola: qué agente de Agentes presta su modelo/esfuerzo a una terminal nativa."""
+        active = self.active_agent()
+        if active and active.provider == provider:
+            return active
+        return next((a for a in self.agents.values() if a.provider == provider), None)
+
     def current_target(self, agent: AgentDef | None = None) -> ChatTarget | None:
         agent = agent or self.active_agent()
         if agent is None:
@@ -457,8 +520,14 @@ class MainWindow(QMainWindow):
         if chain is not None:
             self.start_chain(chain)
             return
-        if text.startswith("/"):
-            self.run_slash(text)
+        if text.startswith("/") and not text.startswith("//"):
+            command = text.split()[0].lower()
+            from .widgets.input_bar import SLASH_COMMANDS
+            agent = self.active_agent()
+            if command not in SLASH_COMMANDS and agent and agent.provider in TERMINAL_BRIDGE_PROVIDERS:
+                self.configure_terminal(agent.id, text)
+            else:
+                self.run_slash(text)
             return
         r = route(text, list(self.agents))
         if r.unknown:
@@ -473,22 +542,65 @@ class MainWindow(QMainWindow):
         if not r.text:
             self.chat.add_message("error", "No enviado", "Escribe algo después de la mención.")
             return
+        if r.text.startswith('/') and not r.text.startswith('//') and agent.provider in TERMINAL_BRIDGE_PROVIDERS:
+            self.configure_terminal(agent.id, r.text)
+            return
+        try:
+            expanded, selected_skills = expand_skills(r.text, self.chat_service.skills.for_project(self._project_path()))
+        except SkillError as error:
+            self.chat.add_message('error', 'Skill', str(error))
+            return
+        if selected_skills:
+            agent = replace(agent, skills=list(dict.fromkeys([*agent.skills, *selected_skills])))
+            r.text = expanded
         conv = self._ensure_conversation()
+        shown = text if r.agent_id else f"→ @{agent.id}  {text}"
+        use_bridge = (
+            agent.provider in TERMINAL_BRIDGE_PROVIDERS
+            and (agent.role != "orchestrator" or agent.provider == "gemini-cli"
+                 or "create_tasks" not in agent.tools)
+        )
+        if use_bridge:
+            self.chat.add_message("user", "Tú", shown)
+            self.bus.emit(events.USER_MESSAGE, text=r.text, conversation_id=conv, to=agent.id)
+            self._dispatch_bridge(conv, r.text, agent)
+            return
         if agent.role == "orchestrator":
             target = self.orch.planning_target(agent, conv, self.settings.get("last_project_id"),
                                                self._project_path())
         else:
             target = self.current_target(agent)
         assert target is not None
-        shown = text if r.agent_id else f"→ @{agent.id}  {text}"
         self.chat.add_message("user", "Tú", shown)
         self.bus.emit(events.USER_MESSAGE, text=r.text, conversation_id=conv, to=agent.id)
         self._dispatch(conv, r.text, target)
 
+    # ------------------------------------------------------ puente con terminal real (K2)
+    @property
+    def terminal_bridge(self):
+        return self.chat_service.terminal_bridge
+
+    @terminal_bridge.setter
+    def terminal_bridge(self, value) -> None:
+        self.chat_service.terminal_bridge = value
+
+    def _dispatch_bridge(self, conv: int, text: str, agent: AgentDef) -> None:
+        """Chat 1:1 de un agente Tipo Terminal: se teclea en su sesión kitty real.
+
+        Sin el protocolo de ``CliProvider`` (sin herramientas de VectorIA, sin sandbox):
+        decisión explícita de Daniel (K2, 2026-11-29). El orquestador y la cadena siguen
+        con el CLI sin cabecera, porque necesitan sus llamadas a herramienta estructuradas.
+        """
+        try:
+            self.chat_service.send_terminal(
+                conv, text, agent, self._project_path(), self._sensitivity())
+        except ProviderError as e:
+            self.chat.add_message("error", "No enviado", e.user_message())
+
     def start_chain(self, text: str) -> None:
         agent = self.agents.get("claude")
         if agent is None:
-            self.chat.add_message("error", "Cadena", "Falta el agente @claude. Reinicia VectorIA.")
+            self.chat.add_message("error", "Cadena", "Falta el agente @claude: créalo en Agentes para usar /cadena.")
             return
         conv = self._ensure_conversation()
         try:
@@ -542,14 +654,17 @@ class MainWindow(QMainWindow):
             rows = self.store.query(
                 "SELECT provider, model, SUM(input_tokens) AS i, SUM(output_tokens) AS o, "
                 "SUM(cost_usd) AS c, COUNT(*) AS n, COUNT(*) - COUNT(cost_usd) AS u "
-                "FROM usage WHERE created_at >= ? GROUP BY provider, model ORDER BY c DESC",
+                f"FROM usage WHERE created_at >= ? AND {self.store.API_USAGE} "
+                "GROUP BY provider, model ORDER BY c DESC",
                 (self.store.midnight(),))
             missing = self.store.unpriced_today()
             lines = [f"Gasto de hoy: **{format_total(self.store.cost_today(), missing, 4)}**"
                      + (f" ({unpriced_note(missing)})" if missing else ""), ""]
             lines += [f"- `{r['provider']}/{r['model']}`: {r['n']} llamadas, "
                       f"{r['i']}→{r['o']} tokens, {format_cost(r['c'], r['u'])}" for r in rows]
-            self.chat.add_message("system", "Coste", "\n".join(lines))
+            lines += ["", "**Tokens CLI registrados por VectorIA hoy**"]
+            lines += self._cli_usage_lines()
+            self.chat.add_message("system", "Consumo API y CLI", "\n".join(lines))
         elif cmd == "/equipo":
             lines = [f"- **{a.name}** `@{a.id}` · {a.role} · `{a.provider}/{a.model or '—'}` · "
                      f"{T.STATUS_NAMES.get(self.agent_status.get(a.id, 'idle'))}"
@@ -573,7 +688,7 @@ class MainWindow(QMainWindow):
         cfg = self.registry.get(agent.provider)
         current = agent.model if cmd == "/modelo" else agent.extra.get("effort", "default")
         if not args:
-            options = (cfg.suggested_models if cfg else []) if cmd == "/modelo" else ["default", *EFFORTS]
+            options = (cfg.suggested_models if cfg else []) if cmd == "/modelo" else ["default", *efforts_for(agent.provider)]
             self.chat.add_message("system", title, f"**{agent.name}** usa `{current or '—'}`.\n\n"
                                   f"Opciones: {', '.join(f'`{o}`' for o in options)}\n\n"
                                   f"Uso: `{cmd} @{agent.id} <valor>`")
@@ -583,10 +698,10 @@ class MainWindow(QMainWindow):
             agent.model = value
         elif value == "default":
             agent.extra.pop("effort", None)
-        elif value in EFFORTS:
+        elif value in efforts_for(agent.provider):
             agent.extra["effort"] = value
         else:
-            self.chat.add_message("error", title, f"Niveles: default, {', '.join(EFFORTS)}.")
+            self.chat.add_message("error", title, f"Niveles: default, {', '.join(efforts_for(agent.provider))}.")
             return
         try:
             saved, _ = self.chat_service.agents.save(
@@ -630,6 +745,7 @@ class MainWindow(QMainWindow):
                                                                   "summary"):
             kind = p["kind"]
             if kind == "coordination":
+                self.chat.pause_stream(p.get("parent_request_id", ""))
                 to_name, _ = self._agent_name(p.get("to"))
                 self.chat.add_message("coordination", f"{name} → {to_name}", p.get("text", ""))
             elif kind == "question":
@@ -639,17 +755,25 @@ class MainWindow(QMainWindow):
                 self.notify("Plan terminado", "El orquestador ha escrito el resumen.")
             return
         if ev.type == events.AGENT_TOKEN:
+            if p.get("to"):
+                recipient, _ = self._agent_name(p["to"])
+                name = f"{name} → {recipient}"
             self.chat.append_token(p["request_id"], name, p.get("text", ""), color)
         elif ev.type == events.AGENT_STATUS:
             status = p.get("status", "idle")
             self.agent_status[ev.agent_id or ""] = status
             if status == "thinking":
+                if p.get("to"):
+                    recipient, _ = self._agent_name(p["to"])
+                    name = f"{name} → {recipient}"
                 if p.get("detail") == "razonando":
                     self.chat.set_thinking(p["request_id"], name, color)
                 else:
                     self.chat.start_stream(p["request_id"], name, color)
             self.refresh_team()
         elif ev.type == events.TOOL_RESULT:
+            if p.get("tool") in ("send_message", "delegate_task") and p.get("ok"):
+                return  # El envío y su respuesta ya se muestran como intervenciones.
             self.chat.add_tool_line(f"{name}: {p.get('tool')} {p.get('args', '')}",
                                     bool(p.get("ok")), p.get("request_id"))
         elif ev.type == events.AGENT_MESSAGE:
@@ -659,14 +783,28 @@ class MainWindow(QMainWindow):
                                       p.get("text", ""))
                 return
             usage = p.get("usage") or {}
+            if p.get("to"):
+                recipient, _ = self._agent_name(p["to"])
+                name = f"{name} → {recipient}"
             footer = f"{p.get('provider', '')}/{p.get('model', '')}"
-            if usage:
+            if p.get("terminal_bridge"):
+                if usage:
+                    footer += f" · CLI · {usage['input_tokens']:,} → {usage['output_tokens']:,} tokens"
+                    if usage["cache_read_tokens"]:
+                        footer += f" · caché: {usage['cache_read_tokens']:,}"
+                else:
+                    footer += " · CLI · tokens no disponibles"
+            elif usage:
                 footer += (f" · {usage.get('input_tokens', 0)}→{usage.get('output_tokens', 0)} "
-                           f"tokens · {format_cost(p.get('cost_usd'), p.get('unpriced', 0))}")
+                           "tokens")
+                cfg = self.registry.get(p.get("provider", ""))
+                if cfg is None or cfg.type != "cli":
+                    footer += " · " + format_cost(p.get("cost_usd"), p.get("unpriced", 0))
             if kind == "cancelled":
                 footer += " · ⏹ cancelado"
             self.chat.finish_stream(p["request_id"], name, p.get("text", ""), footer,
-                                    color, error=p.get("error") if kind == "error" else None)
+                                    color, error=p.get("error") if kind == "error" else None,
+                                    delegated=kind == "delegated")
         elif ev.type == events.COST_UPDATED:
             self.refresh_cost()
             self.refresh_team()
@@ -803,11 +941,34 @@ class MainWindow(QMainWindow):
              "unpriced": self.store.unpriced_today(agent_id=a.id)}
             for a in self.agents.values()])
 
+    def _cli_usage_lines(self, rows=None) -> list[str]:
+        rows = self.store.cli_usage_today() if rows is None else rows
+        lines = []
+        for row in rows:
+            cfg = self.registry.get(row["provider"])
+            name = cfg.name if cfg else row["provider"]
+            amount = (f"{row['i']:,} entrada → {row['o']:,} salida"
+                      if row["i"] is not None else "tokens no disponibles")
+            if row["cached"]:
+                amount += f" · {row['cached']:,} de entrada leídos de caché"
+            if row["missing"]:
+                amount += f" · {row['missing']} turnos sin métricas"
+            lines.append(f"- {name}: {amount}")
+        return lines or ["Sin turnos CLI registrados."]
+
     def refresh_cost(self) -> None:
         missing = self.store.unpriced_today()
-        self.cost_label.setText(f"{format_total(self.store.cost_today(), missing)} hoy")
-        self.cost_label.setToolTip(f"Mínimo: {unpriced_note(missing)}." if missing else
-                                   "Gasto de hoy según las tarifas configuradas.")
+        rows = self.store.cli_usage_today()
+        tokens = sum((row["i"] or 0) + (row["o"] or 0) for row in rows)
+        cli = (f"{tokens:,} tok" if any(row["i"] is not None for row in rows)
+               else "—")
+        if any(row["missing"] for row in rows) and cli != "—":
+            cli = "≥ " + cli
+        self.cost_label.setText(f"API {format_total(self.store.cost_today(), missing)} · CLI {cli} hoy")
+        api_tip = f"Mínimo API: {unpriced_note(missing)}." if missing else "Gasto API de hoy."
+        self.cost_label.setToolTip("\n".join([api_tip, "Tokens CLI registrados hoy:",
+                                             *self._cli_usage_lines(rows),
+                                             "Escribe /coste para ver el detalle."]))
 
     # ---------------------------------------------------------------- bandeja
     def _setup_tray(self) -> None:
@@ -849,7 +1010,7 @@ class MainWindow(QMainWindow):
         self._compact_panels = None
         self._fit_panels()
         last = self.settings.get("ui.last_view", "chat")
-        self.go(last if last in self.views and last != "preview" else "chat")
+        self.go(last if last in self.views else "chat")
 
     def closeEvent(self, e: QCloseEvent) -> None:  # noqa: N802
         self.settings.set("ui.window_geometry", bytes(self.saveGeometry().toBase64()).decode())

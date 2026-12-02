@@ -130,8 +130,21 @@ class SkillRepository:
                 continue
         return names
 
-    def allowed_names(self, assigned: list[str]) -> set[str]:
-        return set(assigned) | self.shared_names()
+    def plugins(self) -> dict[str, dict]:
+        """Paquetes instalados por nombre, con su descripción y sus skills."""
+        from ..plugins.importer import PluginManager       # evita la importación circular
+        try:
+            return {p["name"]: p for p in PluginManager(None).library()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            log.warning("No se pudo leer la biblioteca de plugins: %s", e)
+            return {}
+
+    def allowed_names(self, assigned: list[str], plugins: list[str] | None = None) -> set[str]:
+        """Skills sueltas más las de los plugins del agente (sin elegir: los compartidos)."""
+        if plugins is None:
+            return set(assigned) | self.shared_names()
+        library = self.plugins()
+        return set(assigned).union(*(library[n]["skills"] for n in plugins if n in library))
 
     def package_root(self, name: str) -> Path | None:
         for p in paths.plugins_dir().glob('*/record.json'):
@@ -147,9 +160,9 @@ class SkillRepository:
                 continue
         return None
 
-    def native_catalog(self, assigned: list[str]) -> str:
+    def native_catalog(self, assigned: list[str], plugins: list[str] | None = None) -> str:
         """Rutas del catálogo para CLI nativos; el cuerpo se lee solo bajo demanda."""
-        allowed = self.allowed_names(assigned)
+        allowed = self.allowed_names(assigned, plugins)
         rows = []
         for skill in self.list():
             if skill.name in allowed:
@@ -199,9 +212,10 @@ class SkillRepository:
         return text[:MAX_BODY_CHARS] + ('\n… Usa query para buscar en todo el recurso.'
                                         if len(text) > MAX_BODY_CHARS else '')
 
-    def catalog(self, allowed: list[str]) -> str:
+    def catalog(self, allowed: list[str], plugins: list[str] | None = None) -> str:
         """Catálogo (nombre + descripción) de las skills permitidas al agente."""
-        items = [s for s in self.list() if s.name in self.allowed_names(allowed)]
+        names = self.allowed_names(allowed, plugins)
+        items = [s for s in self.list() if s.name in names]
         return "\n".join(f"- **{s.name}**: {s.description}" for s in items)
 
     def create(self, name: str, description: str, body: str) -> Skill:

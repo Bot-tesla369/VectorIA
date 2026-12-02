@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from helpers import ROOT  # noqa: F401
 
-from vectoria.ui.terminal_launcher import PROFILES, KittyTerminalManager
+from vectoria.ui.terminal_launcher import PROFILES, KittyTerminalManager, native_flags
 
 
 def fake_popen(pid=4242, alive=True):
@@ -28,12 +28,34 @@ class TerminalLauncherTest(unittest.TestCase):
         handle = manager.open("claude", "claude", "Claude Code", cwd="/tmp")
         self.assertEqual(handle.title, "VectorIA · Claude Code #1")
         args, kwargs = popen.call_args
-        self.assertEqual(args[0], ["kitty", "--title", "VectorIA · Claude Code #1", "--", "/usr/bin/claude"])
+        self.assertEqual(args[0], ["kitty", "--start-as=minimized", "--title",
+                                   "VectorIA · Claude Code #1", "--", "/usr/bin/claude"])
         self.assertEqual(kwargs["cwd"], "/tmp")
         self.assertTrue(kwargs["start_new_session"])
         second = manager.open("claude", "claude", "Claude Code")
         self.assertEqual(second.title, "VectorIA · Claude Code #2")
         self.assertEqual(len(manager.running("claude")), 2)
+
+    def test_native_flags_pass_model_and_effort_claude_and_codex(self):
+        self.assertEqual(native_flags("claude", "opus", "high"), ["--model", "opus", "--effort", "high"])
+        self.assertEqual(native_flags("codex", "gpt-6.1-sol", "max"),
+                         ["--model", "gpt-6.1-sol", "-c", 'model_reasoning_effort="max"'])
+        self.assertEqual(native_flags("claude", "default", ""), [])
+        self.assertEqual(native_flags("claude", "", "high"), ["--effort", "high"])
+        # Antigravity: sin bandera verificada (G1), aunque se pida modelo/esfuerzo.
+        self.assertEqual(native_flags("antigravity", "pro", "high"), [])
+
+    @patch("vectoria.ui.terminal_launcher.resolve_command", return_value="/usr/bin/claude")
+    @patch("vectoria.ui.terminal_launcher.shutil.which", return_value="/usr/bin/kitty")
+    @patch("vectoria.ui.terminal_launcher.subprocess.Popen")
+    def test_open_forwards_model_and_effort_as_native_flags(self, popen, _which, _resolve):
+        popen.return_value = fake_popen()
+        manager = KittyTerminalManager()
+        manager.open("claude", "claude", "Claude Code", cwd="/tmp", model="opus", effort="high")
+        args, _ = popen.call_args
+        self.assertEqual(args[0], ["kitty", "--start-as=minimized", "--title",
+                                   "VectorIA · Claude Code #1", "--", "/usr/bin/claude",
+                                   "--model", "opus", "--effort", "high"])
 
     @patch("vectoria.ui.terminal_launcher.resolve_command", return_value="/usr/bin/claude")
     @patch("vectoria.ui.terminal_launcher.shutil.which", return_value="/usr/bin/kitty")

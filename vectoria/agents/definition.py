@@ -54,6 +54,7 @@ class AgentDef:
     permissions: Permissions = field(default_factory=Permissions)
     budget_daily_usd: float | None = None
     skills: list[str] = field(default_factory=list)
+    plugins: list[str] | None = None      # ``None``: sin elegir, recibe los compartidos
     color: str = "#ff1744"
     icon: str = ""
     fallback: list[str] = field(default_factory=list)
@@ -76,6 +77,8 @@ class AgentDef:
                              "allowed_commands": list(self.permissions.allowed_commands)}
         fm["budget_daily_usd"] = self.budget_daily_usd
         fm["skills"] = list(self.skills)
+        if self.plugins is not None:
+            fm["plugins"] = list(self.plugins)
         fm["color"] = self.color
         if self.icon:
             fm["icon"] = self.icon
@@ -132,7 +135,8 @@ def validate(data: dict[str, Any], body: str, providers: Iterable[str] | None = 
     errors: list[str] = []
     warnings: list[str] = []
     known = {"id", "name", "role", "provider", "model", "temperature", "max_tokens", "tools",
-             "permissions", "budget_daily_usd", "skills", "color", "icon", "fallback", "mcp"}
+             "permissions", "budget_daily_usd", "skills", "plugins", "color", "icon", "fallback",
+             "mcp"}
     aid = str(data.get("id") or "").strip()
     if not ID_RE.match(aid):
         errors.append("«id» inválido: minúsculas, números, «-» o «_» (2–32 caracteres).")
@@ -217,6 +221,7 @@ def validate(data: dict[str, Any], body: str, providers: Iterable[str] | None = 
         errors.append("«color» debe ser un color hexadecimal como #ff1744.")
         color = "#ff1744"
     mcp = _as_list(data.get("mcp"), "mcp", errors)
+    plugins = _as_list(data.get("plugins"), "plugins", errors) if "plugins" in data else None
     fallback = _as_list(data.get("fallback"), "fallback", errors)
     for fb in fallback:
         if "/" not in fb:
@@ -228,7 +233,8 @@ def validate(data: dict[str, Any], body: str, providers: Iterable[str] | None = 
     extra = {k: v for k, v in data.items() if k not in known}
     return AgentDef(id=aid, name=name, role=role, provider=provider, model=model,
                     temperature=temperature, max_tokens=max_tokens, tools=tools,
-                    permissions=perms, budget_daily_usd=budget, skills=agent_skills, color=color,
+                    permissions=perms, budget_daily_usd=budget, skills=agent_skills, plugins=plugins,
+                    color=color,
                     icon=str(data.get("icon") or ""), fallback=fallback, mcp=mcp,
                     instructions=body.strip() + "\n", extra=extra), warnings
 
@@ -266,19 +272,24 @@ class AgentRepository:
         return roots
 
     def ensure_defaults(self) -> int:
-        """Instala el equipo inicial; añade los CLI nuevos sin sobrescribir agentes."""
+        """Equipo inicial, una sola vez: un agente eliminado no vuelve al reiniciar."""
         self.root.mkdir(parents=True, exist_ok=True)
-        existing = any(self.root.glob("*/AGENT.md"))
+        marker = self.root / ".iniciado"
+        if marker.exists():
+            return 0
+        trash = self.root.parent / ".papelera"
+        existing = any(self.root.glob("*/AGENT.md")) or any(trash.glob("*/AGENT.md"))
         n = 0
         for tpl in sorted(TEMPLATES_DIR.glob("*.md")):
             if existing and tpl.stem not in ("claude", "chatgpt"):
                 continue
             dest = self.root / tpl.stem / "AGENT.md"
-            if dest.exists():
+            if dest.exists() or (trash / tpl.stem).exists():
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(tpl, dest)
             n += 1
+        marker.touch()
         return n
 
     def list(self, providers: Iterable[str] | None = None) -> list[AgentDef]:
@@ -337,8 +348,6 @@ class AgentRepository:
         return self.memory_dir_of(agent) if agent else self.root / agent_id / "memory"
 
     def delete(self, agent_id: str) -> None:
-        if agent_id == DEFAULT_AGENT:
-            raise AgentError(["El asistente por defecto no se puede borrar."])
         d = (self.root / agent_id).resolve()
         if d.parent != self.root.resolve() or not (d / "AGENT.md").exists():
             raise AgentError([f"No existe el agente «{agent_id}»."])
@@ -353,7 +362,7 @@ def new_agent_template(agent_id: str, provider: str, model: str) -> str:
     return render({
         "id": agent_id, "name": agent_id.replace("-", " ").capitalize(), "role": "worker",
         "provider": provider, "model": model, "max_tokens": 8192,
-        "tools": ["remember", "recall", "use_skill"],
+        "tools": ["remember", "recall", "use_skill", "send_message"],
         "permissions": {"network": False, "write": "none", "commands": "none",
                         "allowed_commands": []},
         "budget_daily_usd": None, "skills": [], "color": "#ff5252",

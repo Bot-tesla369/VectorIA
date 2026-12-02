@@ -69,8 +69,10 @@ TOOLS: dict[str, ToolInfo] = {t.name: t for t in [
     ToolInfo("git_commit", "Commit en tu worktree.", _obj(message=S), required=("message",),
              needs=("write",), phase=4),
     # --- comunicación y orquestación (Fase 3)
-    ToolInfo("send_message", "Envía un mensaje a otro agente.", _obj(to=S, text=S),
-             required=("to", "text"), phase=3),
+    ToolInfo("send_message", "Consulta a otro agente (API o Terminal en chat) y recibe su respuesta real.",
+             _obj(to=S, text=S), required=("to", "text"), phase=3),
+    ToolInfo("delegate_task", "Encarga la tarea a otro agente y muestra su entrega directamente.",
+             _obj(to=S, text=S), required=("to", "text"), phase=3),
     ToolInfo("ask_user", "Pregunta algo al usuario.", _obj(question=S), required=("question",),
              phase=3),
     ToolInfo("create_tasks", "Crea tareas del plan.", _obj(tasks={"type": "array"}),
@@ -99,6 +101,10 @@ LAST_BUILT_PHASE = 5
 def availability_note(name: str) -> str:
     """Cuándo puede usar un agente la herramienta (texto para el editor de agentes)."""
     info = TOOLS[name]
+    if name == "send_message":
+        return "En el chat (API y Terminal) y en tareas (API): consulta real a otro agente."
+    if name == "delegate_task":
+        return "En el chat (API y Terminal): termina con la entrega del destinatario."
     if info.phase > LAST_BUILT_PHASE:
         return f"Disponible en la Fase {info.phase}."
     if name in CHAT_READ_TOOLS:

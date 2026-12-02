@@ -90,17 +90,6 @@ QPushButton#NavButton {{
 }}
 QPushButton#NavButton:hover {{ background: {SURFACE2}; color: {TEXT}; }}
 QPushButton#NavButton:checked {{ background: {SELECTED_BG}; color: {ACCENT}; border-left: 3px solid {ACCENT}; }}
-QPushButton#ProjectButton {{
-    text-align: left; padding: 8px 12px; border: 1px solid {BORDER2}; border-radius: 10px;
-    background: {SURFACE}; font-weight: 600;
-}}
-QPushButton#ProjectButton:hover {{ border-color: {ACCENT}; }}
-QPushButton#SectionToggle {{
-    text-align: left; padding: 8px 12px; border: none; border-radius: 10px;
-    color: {MUTED}; font-weight: 600; background: transparent;
-}}
-QPushButton#SectionToggle:hover {{ color: {TEXT}; background: {SURFACE2}; }}
-QPushButton#SectionToggle:checked {{ color: {TEXT}; }}
 QLabel#MsgBody {{ background: transparent; }}
 
 /* ---------- Barra superior ---------- */

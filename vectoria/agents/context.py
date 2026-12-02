@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .. import paths
 from ..providers.base import ChatMessage
+from ..security.redact import redact
 from .base_prompt import BASE_SYSTEM, wrap_untrusted
 from .definition import AgentDef
 from .memory import AgentMemory
@@ -29,6 +30,26 @@ class BuiltContext:
     messages: list[ChatMessage]
     dropped: int
     tokens: int
+
+
+def terminal_context(agent: AgentDef, memory: AgentMemory, catalog: str = "",
+                     communication: str = "") -> dict[str, str]:
+    """Lo que un CLI de terminal no conoce por sí mismo, por partes para no repetirlo.
+
+    Un CLI nativo no tiene ``remember``/``recall``: lee y escribe la carpeta de memoria.
+    """
+    parts = {"agent": f"Contexto de VectorIA. Eres {agent.name} (@{agent.id}).\n"
+                      f"{agent.instructions.strip()}"}
+    index = memory.index_text()
+    parts["memory"] = (
+        f"Tu memoria está en {memory.dir}. Lee un recuerdo solo si hace falta. Para guardar un "
+        "hecho duradero (sin secretos), crea <nombre>.md ahí y añade «- [Título](<nombre>.md)» "
+        "a MEMORY.md." + (f"\n{wrap_untrusted(redact(index), 'memoria')}" if index else ""))
+    if catalog:
+        parts["skills"] = catalog
+    if communication:
+        parts["communication"] = communication
+    return parts
 
 
 class ContextBuilder:
@@ -58,7 +79,7 @@ class ContextBuilder:
                 if idx else "Aún no tienes recuerdos. Usa `remember(title, fact)` para guardar "
                             "hechos duraderos (preferencias, decisiones, datos del proyecto)."))
         if "use_skill" in agent.tools:
-            cat = (skills or self.skills).catalog(agent.skills)
+            cat = (skills or self.skills).catalog(agent.skills, agent.plugins)
             if cat:
                 parts.append("## Skills disponibles\nCarga una con `use_skill(name)` cuando la "
                              f"necesites:\n{cat}")

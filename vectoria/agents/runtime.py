@@ -73,7 +73,8 @@ class AgentRuntime:
 
     def run(self, target: "ChatTarget", system: str, messages: list[ChatMessage],
             cancel: threading.Event, request_id: str, task_id: int | None = None,
-            partial: list[str] | None = None, result: RunResult | None = None) -> RunResult:
+            partial: list[str] | None = None, result: RunResult | None = None,
+            reply_to: str | None = None) -> RunResult:
         """Ejecuta el agente hasta que responde sin herramientas o usa una herramienta final.
 
         Lanza ``ProviderError`` (incluida la cancelación). ``partial`` acumula el texto
@@ -104,14 +105,16 @@ class AgentRuntime:
 
         def on_token(piece: str) -> None:
             partial.append(piece)
+            extra = {"to": reply_to} if reply_to else {}
             self.bus.emit(E.AGENT_TOKEN, agent_id=agent, task_id=task_id,
-                          request_id=request_id, text=piece)
+                          request_id=request_id, text=piece, **extra)
 
         def on_reasoning(_piece: str) -> None:
             reasoning_seen["n"] += 1
             if reasoning_seen["n"] == 1:
+                extra = {"to": reply_to} if reply_to else {}
                 self.bus.emit(E.AGENT_STATUS, agent_id=agent, task_id=task_id, status="thinking",
-                              request_id=request_id, detail="razonando")
+                              request_id=request_id, detail="razonando", **extra)
 
         while True:
             req = ChatRequest(model=current.model, system=system, messages=list(messages),
@@ -148,7 +151,8 @@ class AgentRuntime:
                 continue
             result.iterations += 1
             result.add_segment()
-            cost = cost_usd(cfg.price(current.model), resp.usage, cfg.cache_in_input)
+            cost = (cost_usd(cfg.price(current.model), resp.usage, cfg.cache_in_input)
+                    if cfg.type != "cli" else None)
             self.store.record_usage(cfg.id, current.model, resp.usage.input_tokens,
                                     resp.usage.output_tokens, cost, agent_id=agent,
                                     task_id=task_id)
@@ -156,7 +160,7 @@ class AgentRuntime:
                 setattr(result.usage, k, getattr(result.usage, k) + getattr(resp.usage, k))
             if cost is not None:
                 result.cost_usd = (result.cost_usd or 0.0) + cost
-            elif cfg.type != "mock":
+            elif cfg.type not in ("mock", "cli"):
                 result.unpriced += 1
             if resp.text:
                 texts.append(resp.text)
@@ -171,7 +175,12 @@ class AgentRuntime:
             if cancel.is_set():
                 raise ProviderError("cancelled")
             messages.append(resp.to_message(cfg.id))
-            for tc in resp.tool_calls:
+            # Una delegación final cierra el turno; no despachar las delegaciones
+            # adicionales del mismo lote ni ejecutar sus efectos por accidente.
+            handoff = next((tc for tc in resp.tool_calls if tc.name == "delegate_task"
+                            and tc.name in target.terminal_tools), None)
+            calls = [handoff] if handoff else resp.tool_calls
+            for tc in calls:
                 if cfg.type == "cli":
                     self.bus.emit(E.CLI_OUTPUT, agent_id=agent, task_id=task_id,
                                   request_id=request_id,
@@ -180,12 +189,17 @@ class AgentRuntime:
                 messages.append(ChatMessage("tool", msg, tool_call_id=tc.id, is_error=not ok))
                 if ok and tc.name in target.terminal_tools and result.terminal is None:
                     result.terminal = (tc.name, dict(tc.arguments))
+            if handoff and result.terminal is None:
+                messages.extend(ChatMessage("tool", "No ejecutada junto con la delegación.",
+                                            tool_call_id=tc.id, is_error=True)
+                                for tc in resp.tool_calls if tc is not handoff)
             if result.terminal is not None:
                 break  # herramienta final: no hace falta otra llamada al modelo
             if resp.text:
                 on_token("\n\n")
+            extra = {"to": reply_to} if reply_to else {}
             self.bus.emit(E.AGENT_STATUS, agent_id=agent, task_id=task_id, status="thinking",
-                          request_id=request_id)
+                          request_id=request_id, **extra)
         result.text = "\n\n".join(texts)
         if result.iterations > 1:
             result.raw = None   # los bloques originales solo valen para un turno sin herramientas
